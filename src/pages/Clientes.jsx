@@ -427,7 +427,107 @@ function PanelDetalle({ cliente, onClose, onActualizado }) {
 }
 
 // ── Página principal ──────────────────────────────────────────────────────────
+// ═══════════════════════════════════════════════════════════════
+// Exportar contactos a Excel
+//
+// Junta dos fuentes: la ficha de cada cliente y los contactos con que
+// se creó cada OT. Deja una fila por empresa + contacto + correo, con
+// la fecha de la última OT para saber qué contacto está vigente.
+//
+// La librería de Excel se aloja en el propio portal (public/vendor) y
+// se carga solo al exportar: la política de seguridad no permite
+// scripts de otros sitios, y así no se toca package.json.
+// ═══════════════════════════════════════════════════════════════
+let xlsxPromesa = null
+function cargarXLSX() {
+  if (window.XLSX) return Promise.resolve(window.XLSX)
+  if (xlsxPromesa) return xlsxPromesa
+  xlsxPromesa = new Promise((resolve, reject) => {
+    const s = document.createElement('script')
+    s.src = '/vendor/xlsx/xlsx.full.min.js'
+    s.onload = () => resolve(window.XLSX)
+    s.onerror = () => { xlsxPromesa = null; reject(new Error('No se pudo cargar el generador de Excel')) }
+    document.head.appendChild(s)
+  })
+  return xlsxPromesa
+}
+
+// Exportar la base de contactos es sacar datos personales de terceros:
+// solo administración y comerciales.
+const ROLES_EXPORTAN = ['ADMIN', 'ADMINISTRADOR', 'COMERCIAL']
+
+async function exportarContactos() {
+  const XLSX = await cargarXLSX()
+  const [cli, ots] = await Promise.all([
+    supabase.from('clientes').select('razon_social, rut_empresa, contacto, email, telefono'),
+    supabase.from('ots').select('cliente, rut_empresa, contacto, email_cliente, telefono_cliente, created_at')
+      .range(0, 9999),
+  ])
+  if (cli.error) throw cli.error
+  if (ots.error) throw ots.error
+
+  const limpio = v => (v == null ? '' : String(v).trim())
+  const filas = new Map()
+  const agregar = (r) => {
+    if (!r.empresa) return
+    const clave = [r.empresa, r.email, r.contacto].map(x => x.toLowerCase()).join('|')
+    const previo = filas.get(clave)
+    if (!previo) { filas.set(clave, r); return }
+    // Se completa lo que falte y se conserva la OT más reciente
+    if (!previo.telefono && r.telefono) previo.telefono = r.telefono
+    if (!previo.rut && r.rut) previo.rut = r.rut
+    if (r.ultima_ot && (!previo.ultima_ot || r.ultima_ot > previo.ultima_ot)) previo.ultima_ot = r.ultima_ot
+    if (!previo.origen.includes(r.origen)) previo.origen += ' + ' + r.origen
+  }
+
+  ;(cli.data || []).forEach(c => agregar({
+    empresa: limpio(c.razon_social), rut: limpio(c.rut_empresa), contacto: limpio(c.contacto),
+    email: limpio(c.email).toLowerCase(), telefono: limpio(c.telefono),
+    origen: 'Ficha de cliente', ultima_ot: '',
+  }))
+  ;(ots.data || []).forEach(o => {
+    if (!o.contacto && !o.email_cliente && !o.telefono_cliente) return
+    agregar({
+      empresa: limpio(o.cliente), rut: limpio(o.rut_empresa), contacto: limpio(o.contacto),
+      email: limpio(o.email_cliente).toLowerCase(), telefono: limpio(o.telefono_cliente),
+      origen: 'OT', ultima_ot: o.created_at ? String(o.created_at).slice(0, 10) : '',
+    })
+  })
+
+  const lista = [...filas.values()].sort((a, b) =>
+    a.empresa.localeCompare(b.empresa, 'es') || a.contacto.localeCompare(b.contacto, 'es'))
+
+  const cab = ['Empresa', 'RUT', 'Contacto', 'Correo', 'Teléfono', 'Última OT', 'Origen']
+  const hoja = (registros) => {
+    const ws = XLSX.utils.aoa_to_sheet([cab, ...registros.map(r =>
+      [r.empresa, r.rut, r.contacto, r.email, r.telefono, r.ultima_ot, r.origen])])
+    // Teléfono y RUT como texto: si no, Excel los vuelve notación científica
+    for (let i = 1; i <= registros.length; i++) {
+      for (const col of ['B', 'E']) {
+        const celda = ws[`${col}${i + 1}`]
+        if (celda) { celda.t = 's'; celda.v = String(celda.v ?? '') }
+      }
+    }
+    ws['!cols'] = [{ wch: 38 }, { wch: 14 }, { wch: 28 }, { wch: 34 }, { wch: 16 }, { wch: 12 }, { wch: 22 }]
+    ws['!autofilter'] = { ref: `A1:G${registros.length + 1}` }
+    return ws
+  }
+
+  const wb = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(wb, hoja(lista), 'Contactos')
+  // Lo que falta completar: útil para la campaña comercial
+  const incompletos = lista.filter(r => !r.email || !r.telefono)
+  if (incompletos.length) XLSX.utils.book_append_sheet(wb, hoja(incompletos), 'Sin correo o teléfono')
+
+  const fecha = new Date().toISOString().slice(0, 10)
+  XLSX.writeFile(wb, `Contactos_clientes_WSS_${fecha}.xlsx`)
+  return { total: lista.length, incompletos: incompletos.length }
+}
+
 export default function Clientes() {
+  const { usuario } = useAuth()
+  const puedeExportar = ROLES_EXPORTAN.includes((usuario?.rol || '').toUpperCase())
+  const [exportando, setExportando]         = useState(false)
   const [clientes, setClientes]             = useState([])
   const [cargando, setCargando]             = useState(true)
   const [busqueda, setBusqueda]             = useState('')
@@ -453,7 +553,17 @@ export default function Clientes() {
         if (!statsMap[k].ultima_ot) statsMap[k].ultima_ot = ot.created_at
       })
 
-      setClientes((clis || []).map(c => ({
+      // Deduplicar por razon_social — la BD puede tener filas repetidas
+      const seen = new Set()
+      const unique = []
+      for (const c of (clis || [])) {
+        const key = (c.razon_social || '').trim().toLowerCase()
+        if (seen.has(key)) continue
+        seen.add(key)
+        unique.push(c)
+      }
+
+      setClientes(unique.map(c => ({
         ...c,
         ...(statsMap[(c.razon_social || '').trim().toLowerCase()] || { total_ots: 0, ultima_ot: null }),
       })))
@@ -529,7 +639,24 @@ export default function Clientes() {
           <h1 style={{ margin: 0, fontSize: 24, color: '#0E2A45' }}>Clientes</h1>
           <p style={{ margin: '4px 0 0', color: '#64748B', fontSize: 13 }}>{clientes.length} clientes registrados</p>
         </div>
-        <div style={{ display: 'flex', gap: 10 }}>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          {puedeExportar && (
+            <button className="btn btn-ghost btn-sm" disabled={exportando}
+              title="Empresas, contactos, correos y teléfonos de las fichas y de las OT"
+              onClick={async () => {
+                setExportando(true)
+                try {
+                  const r = await exportarContactos()
+                  setMensajeExito(`✅ Excel descargado: ${r.total} contactos` +
+                    (r.incompletos ? ` · ${r.incompletos} sin correo o teléfono (en una hoja aparte)` : ''))
+                  setTimeout(() => setMensajeExito(''), 7000)
+                } catch (e) {
+                  alert('No se pudo exportar: ' + (e.message || e))
+                } finally { setExportando(false) }
+              }}>
+              {exportando ? '⏳ Generando Excel…' : '⬇ Exportar contactos (Excel)'}
+            </button>
+          )}
           <button className="btn btn-ghost btn-sm" onClick={importarDesdeOTs} disabled={importando}>
             {importando ? '⏳ Sincronizando...' : '🔄 Sincronizar desde OTs'}
           </button>
