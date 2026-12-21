@@ -493,8 +493,18 @@ const btnModal = {
 }
 
 // ─── Tarjeta de asignación ────────────────────────────────────────────────────
-function TarjetaAsignacion({ asig, ot, onVerPDF }) {
+function TarjetaAsignacion({ asig, ot, onVerPDF, onEditar }) {
   const [envio, setEnvio] = useState(null)   // null | 'enviando' | 'ok' | mensaje de error
+  const [cambios, setCambios] = useState(null)   // historial de correcciones
+  const [verCambios, setVerCambios] = useState(false)
+
+  // Historial de correcciones: cuántas hubo se ve siempre; el detalle, al abrirlo
+  useEffect(() => {
+    if (!asig.id) return
+    supabase.from('asignaciones_cambios').select('*').eq('asignacion_id', asig.id)
+      .order('created_at', { ascending: false })
+      .then(({ data }) => setCambios(data || []))
+  }, [asig.id, asig.inspectores_asignados, asig.fecha_inspeccion])
 
   // Reenvía el detalle de la asignación por correo a los inspectores.
   // Antes solo existía WhatsApp: si el inspector no lo veía, no había respaldo.
@@ -654,12 +664,45 @@ function TarjetaAsignacion({ asig, ot, onVerPDF }) {
           style={{ display:'inline-flex', alignItems:'center', gap:5, fontSize:12, padding:'5px 14px', borderRadius:20, background:'#1A3A5C', color:'#fff', fontWeight:'bold', border:'none', cursor:'pointer' }}>
           📄 Ver documento
         </button>
+
+        {onEditar && (
+          <button onClick={() => onEditar(asig)}
+            title="Corregir un error en la asignación. Queda registrado con el motivo."
+            style={{ display:'inline-flex', alignItems:'center', gap:5, fontSize:12, padding:'5px 14px', borderRadius:20,
+                     background:'#FFFBEB', color:'#92400E', fontWeight:'bold', border:'1px solid #FCD34D', cursor:'pointer' }}>
+            ✏️ Editar
+          </button>
+        )}
       </div>
 
       {envio && envio !== 'enviando' && envio !== 'ok' && (
         <div style={{ marginTop:8, fontSize:12, color:'#B91C1C', background:'#FEF2F2',
                       border:'1px solid #FECACA', borderRadius:6, padding:'6px 10px' }}>
           No se pudo enviar: {envio}
+        </div>
+      )}
+
+      {/* Historial de correcciones */}
+      {cambios && cambios.length > 0 && (
+        <div style={{ marginTop:10 }}>
+          <button onClick={() => setVerCambios(v => !v)}
+            style={{ background:'none', border:'none', padding:0, fontSize:11.5, color:'#92400E',
+                     fontWeight:'bold', cursor:'pointer' }}>
+            ✏️ Corregida {new Set(cambios.map(c => c.created_at)).size} vez/veces {verCambios ? '▲' : '▼'}
+          </button>
+          {verCambios && (
+            <div style={{ marginTop:6, background:'#FFFBEB', border:'1px solid #FDE68A', borderRadius:8, padding:'8px 10px' }}>
+              {cambios.map(c => (
+                <div key={c.id} style={{ fontSize:11.5, padding:'5px 0', borderBottom:'1px solid #FEF3C7' }}>
+                  <b>{(c.email || '').split('@')[0]}</b>
+                  <span style={{ color:'#78716C' }}> · {new Date(c.created_at).toLocaleString('es-CL', { dateStyle:'short', timeStyle:'short' })} · {c.campo.replace(/_/g, ' ')}: </span>
+                  <span style={{ textDecoration:'line-through', color:'#A8A29E' }}>{c.valor_anterior || '(vacío)'}</span>
+                  {' → '}<b>{c.valor_nuevo || '(vacío)'}</b>
+                  <div style={{ color:'#57534E', paddingLeft:8 }}>{c.motivo}</div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -678,6 +721,11 @@ export default function TabAsignaciones({ ot, onActualizar }) {
   const [guardando, setGuardando]         = useState(false)
   const [exito, setExito]                 = useState(null)
   const [pdfModal, setPdfModal]           = useState(null) // asig object
+  // Edición: debe coincidir con fn_asignacion_editar en la base
+  const rolUsuario  = (usuario?.rol || '').toUpperCase()
+  const puedeEditar = ['SUPERVISOR', 'ADMIN', 'ADMINISTRADOR'].includes(rolUsuario)
+  const [editando, setEditando]           = useState(null)  // asignación que se está corrigiendo
+  const [motivoEdicion, setMotivoEdicion] = useState('')
 
   const [equipos, setEquipos]               = useState([])
   const [procedimientos, setProcedimientos] = useState([])
@@ -749,9 +797,73 @@ export default function TabAsignaciones({ ot, onActualizar }) {
     return { ...f, [field]: exists ? list.filter(i => (keyFn ? keyFn(i) : i) !== key) : [...list, val] }
   })
 
+  // ── Edición ────────────────────────────────────────────────────
+  // La asignación guarda listas como texto separado por comas. Para
+  // editar se reconstruye el formulario desde esos textos.
+  const SEP = ', '
+  const partir = s => (s || '').split(/\s*,\s*/).map(x => x.trim()).filter(Boolean)
+
+  function iniciarEdicion(asig) {
+    // La descripción lleva los equipos anexados al final
+    const [desc, eqTxt] = String(asig.descripcion_actividad || '').split(/\n\nEquipos\/instrumentos:\s*/)
+    // Inspectores: se buscan en el catálogo; si alguno ya no está (por
+    // ejemplo, dejó la empresa), se conserva igual para no perderlo.
+    const nombres = (asig.inspectores_asignados || '').split(/\s*[·,]\s*/).map(s => s.trim()).filter(Boolean)
+    const insp = nombres.map(n => inspectores.find(i => i.nombre_completo === n) || { nombre_completo: n })
+    setForm({
+      supervisor: asig.supervisor || '',
+      inspectoresSeleccionados: insp,
+      equiposSeleccionados: partir(eqTxt),
+      procedimientosSeleccionados: partir(asig.procedimientos),
+      tiposInspeccion: partir(asig.tipos_inspeccion),
+      fechaInspeccion: asig.fecha_inspeccion ? String(asig.fecha_inspeccion).slice(0, 10) : '',
+      hora: asig.hora || '',
+      tiempoEstimado: asig.tiempo_estimado || '',
+      vehiculo: asig.vehiculo || '',
+      normasEjecucion: partir(asig.norma_ejecucion),
+      normasEvaluacion: partir(asig.norma_evaluacion),
+      descripcionActividad: desc || '',
+    })
+    setEditando(asig); setMotivoEdicion('')
+    setMostrarForm(true); setExito(null); setError(null)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  function cancelarFormulario() {
+    setMostrarForm(false); setEditando(null); setMotivoEdicion('')
+    setForm(FORM_INIT); setError(null)
+  }
+
+  // El id de la asignación: si la función de carga no lo entrega, se
+  // busca en la tabla. Si no hay una coincidencia única, se detiene en
+  // vez de arriesgarse a editar la asignación equivocada.
+  async function idDeAsignacion(asig) {
+    if (asig.id) return asig.id
+    let otId = ot.id
+    if (!otId) {
+      const { data } = await supabase.from('ots').select('id').eq('ot_numero', ot.ot_numero).maybeSingle()
+      otId = data?.id
+    }
+    const { data: filas, error: e } = await supabase.from('asignaciones')
+      .select('id, inspectores_asignados, fecha_inspeccion, hora').eq('ot_id', otId)
+    if (e) throw e
+    const iguales = (filas || []).filter(f =>
+      (f.inspectores_asignados || '') === (asig.inspectores_asignados || '') &&
+      String(f.fecha_inspeccion || '').slice(0, 10) === String(asig.fecha_inspeccion || '').slice(0, 10) &&
+      (f.hora || '') === (asig.hora || ''))
+    if (iguales.length !== 1) {
+      throw new Error('No se pudo identificar con certeza esta asignación para editarla. Avisa a administración.')
+    }
+    return iguales[0].id
+  }
+
   async function guardarAsignacion() {
     if (!form.inspectoresSeleccionados.length) { alert('Selecciona al menos un inspector.'); return }
     if (!form.descripcionActividad.trim()) { alert('La descripción de actividades es obligatoria.'); return }
+    if (editando && motivoEdicion.trim().length < 10) {
+      setError('Indica el motivo de la corrección (mínimo 10 caracteres). Queda en el historial de la asignación.')
+      return
+    }
     setGuardando(true); setExito(null); setError(null)
     try {
       const inspStr  = form.inspectoresSeleccionados.map(i => i.nombre_completo).join(', ')
@@ -786,24 +898,47 @@ export default function TabAsignaciones({ ot, onActualizar }) {
         ? `${form.descripcionActividad}\n\nEquipos/instrumentos: ${eqStr}`
         : form.descripcionActividad
 
-      const { error: err } = await supabase.rpc('crear_asignacion_portal', {
-        p_email_usuario: usuario?.email||'', p_ot_numero: ot.ot_numero,
-        p_supervisor: supNombre, p_inspectores_asignados: inspStr,
-        p_fecha_inspeccion: form.fechaInspeccion||null, p_hora: form.hora||null,
-        p_tiempo_estimado: form.tiempoEstimado||null, p_vehiculo: form.vehiculo||null,
-        p_norma_ejecucion: normaEjStr||null, p_norma_evaluacion: normaEvStr||null,
-        p_procedimientos: procStr||null, p_tipos_inspeccion: tiposStr||null,
-        p_descripcion_actividad: descFinal, p_drive_url: null,
-        p_whatsapp_inspectores_url: waUrl,
-      })
-      if (err) throw err
+      let camposCorregidos = 0
+      if (editando) {
+        // Se envían todos los campos; la base solo registra los que cambiaron
+        const id = await idDeAsignacion(editando)
+        const { data: r, error: err } = await supabase.rpc('fn_asignacion_editar', {
+          p_id: id,
+          p_motivo: motivoEdicion.trim(),
+          p_cambios: {
+            supervisor: supNombre, inspectores_asignados: inspStr,
+            fecha_inspeccion: form.fechaInspeccion || '', hora: form.hora || '',
+            tiempo_estimado: form.tiempoEstimado || '', vehiculo: form.vehiculo || '',
+            norma_ejecucion: normaEjStr, norma_evaluacion: normaEvStr,
+            procedimientos: procStr, tipos_inspeccion: tiposStr,
+            descripcion_actividad: descFinal,
+          },
+        })
+        if (err) throw err
+        camposCorregidos = r?.campos_corregidos || 0
+      } else {
+        const { error: err } = await supabase.rpc('crear_asignacion_portal', {
+          p_email_usuario: usuario?.email||'', p_ot_numero: ot.ot_numero,
+          p_supervisor: supNombre, p_inspectores_asignados: inspStr,
+          p_fecha_inspeccion: form.fechaInspeccion||null, p_hora: form.hora||null,
+          p_tiempo_estimado: form.tiempoEstimado||null, p_vehiculo: form.vehiculo||null,
+          p_norma_ejecucion: normaEjStr||null, p_norma_evaluacion: normaEvStr||null,
+          p_procedimientos: procStr||null, p_tipos_inspeccion: tiposStr||null,
+          p_descripcion_actividad: descFinal, p_drive_url: null,
+          p_whatsapp_inspectores_url: waUrl,
+        })
+        if (err) throw err
+      }
 
       setExito({
+        editado: !!editando,
+        camposCorregidos,
         inspectores: form.inspectoresSeleccionados,
         waLinks: form.inspectoresSeleccionados.filter(i => i.telefono_whatsapp)
           .map(i => ({ nombre:i.nombre_completo, url:waLink(i.telefono_whatsapp, mensajeWA) })),
       })
       setMostrarForm(false)
+      setEditando(null); setMotivoEdicion('')
       setForm(FORM_INIT)
       await cargarAsignaciones()
     } catch(e) { setError(e.message) }
@@ -832,7 +967,7 @@ export default function TabAsignaciones({ ot, onActualizar }) {
           <div style={{ fontSize:11, color:'#999' }}>REG-DII-036 Rev.04</div>
         </div>
         {!mostrarForm && (
-          <button onClick={() => { setMostrarForm(true); setExito(null) }}
+          <button onClick={() => { setEditando(null); setMotivoEdicion(''); setForm(FORM_INIT); setMostrarForm(true); setExito(null) }}
             style={{ display:'inline-flex', alignItems:'center', gap:5, padding:'8px 16px', borderRadius:8, background:'#1A3A5C', color:'#fff', border:'none', cursor:'pointer', fontSize:13, fontWeight:'bold' }}>
             + Nueva asignación
           </button>
@@ -843,7 +978,18 @@ export default function TabAsignaciones({ ot, onActualizar }) {
 
       {exito && (
         <div style={{ background:'#EAF3DE', border:'1px solid #97C459', borderRadius:10, padding:'12px 16px', marginBottom:14 }}>
-          <div style={{ fontWeight:'bold', color:'#3B6D11', marginBottom:8 }}>✅ Asignación guardada correctamente</div>
+          <div style={{ fontWeight:'bold', color:'#3B6D11', marginBottom:8 }}>
+            {exito.editado
+              ? `✅ Asignación corregida (${exito.camposCorregidos} dato${exito.camposCorregidos === 1 ? '' : 's'}). El cambio quedó en su historial.`
+              : '✅ Asignación guardada correctamente'}
+          </div>
+          {exito.editado && (
+            <div style={{ fontSize:12, color:'#92400E', background:'#FFFBEB', border:'1px solid #FCD34D',
+                          borderRadius:8, padding:'8px 12px', marginBottom:10, lineHeight:1.55 }}>
+              <b>Avísales a los inspectores:</b> recibieron la versión anterior. Usa los botones de WhatsApp de abajo
+              o "Reenviar por correo" en la tarjeta. Si ya habías guardado el PDF del REG-DII-036, vuelve a generarlo.
+            </div>
+          )}
           <div style={{ fontSize:12, color:'#555', marginBottom:8 }}>Inspector(es): <b>{exito.inspectores.map(i=>i.nombre_completo).join(', ')}</b></div>
           {exito.waLinks.length > 0 && (
             <div>
@@ -864,9 +1010,15 @@ export default function TabAsignaciones({ ot, onActualizar }) {
       {/* Formulario nueva asignación */}
       {mostrarForm && (
         <div style={{ background:'#fff', border:'1px solid #e8e8e8', borderRadius:12, padding:20, marginBottom:16 }}>
-          <div style={{ fontSize:14, fontWeight:'bold', color:'#1A3A5C', marginBottom:16 }}>
-            Nueva Asignación — {ot.ot_numero} · {ot.cliente}
+          <div style={{ fontSize:14, fontWeight:'bold', color: editando ? '#92400E' : '#1A3A5C', marginBottom: editando ? 6 : 16 }}>
+            {editando ? '✏️ Editar asignación' : 'Nueva Asignación'} — {ot.ot_numero} · {ot.cliente}
           </div>
+          {editando && (
+            <div style={{ fontSize:12, color:'#92400E', background:'#FFFBEB', border:'1px solid #FCD34D',
+                          borderRadius:8, padding:'8px 12px', marginBottom:16, lineHeight:1.55 }}>
+              Estás corrigiendo una asignación ya emitida. Los cambios quedan registrados con tu nombre y el motivo.
+            </div>
+          )}
 
           {/* Inspectores */}
           <div style={{ marginBottom:14 }}>
@@ -1094,6 +1246,16 @@ export default function TabAsignaciones({ ot, onActualizar }) {
               style={{...inputStyle,resize:'vertical',minHeight:90}} />
           </div>
 
+          {editando && (
+            <div style={{marginBottom:16}}>
+              <label style={labelStyle}>Motivo de la corrección *</label>
+              <textarea value={motivoEdicion} onChange={e=>{setMotivoEdicion(e.target.value); if (error) setError(null)}}
+                placeholder="Ej: se asignó a Leidy por error, corresponde Ernesto; la fecha correcta es el martes"
+                rows={2} style={{...inputStyle,resize:'vertical'}} />
+              <div style={{fontSize:11,color:'#888',marginTop:4}}>Mínimo 10 caracteres. Queda en el historial de la asignación.</div>
+            </div>
+          )}
+
           <div style={{background:'#E6F1FB',border:'1px solid #85B7EB',borderRadius:8,padding:'10px 14px',fontSize:12,color:'#185FA5',marginBottom:14}}>
             💬 Al guardar se generarán los <b>links de WhatsApp</b> para notificar a cada inspector.
           </div>
@@ -1101,10 +1263,11 @@ export default function TabAsignaciones({ ot, onActualizar }) {
           {error && <div style={{background:'#FCEBEB',border:'1px solid #E57373',borderRadius:8,padding:'10px 14px',fontSize:12,color:'#A32D2D',marginBottom:12}}>⚠️ {error}</div>}
 
           <div style={{display:'flex',gap:8,justifyContent:'flex-end',flexWrap:'wrap'}}>
-            <button onClick={()=>{setMostrarForm(false);setError(null)}} style={btnOutline}>Cancelar</button>
+            <button onClick={cancelarFormulario} style={btnOutline}>Cancelar</button>
             <button onClick={guardarAsignacion} disabled={guardando}
-              style={{...btnPrimary,opacity:guardando?0.7:1,cursor:guardando?'not-allowed':'pointer'}}>
-              {guardando?'Guardando...':'Guardar y generar links WA →'}
+              style={{...btnPrimary,opacity:guardando?0.7:1,cursor:guardando?'not-allowed':'pointer',
+                      ...(editando ? {background:'#B45309'} : {})}}>
+              {guardando ? 'Guardando...' : editando ? 'Guardar corrección →' : 'Guardar y generar links WA →'}
             </button>
           </div>
         </div>
@@ -1125,7 +1288,8 @@ export default function TabAsignaciones({ ot, onActualizar }) {
             </div>
           )}
           {asignaciones.map((a,i) => (
-            <TarjetaAsignacion key={i} asig={a} ot={ot} onVerPDF={setPdfModal} />
+            <TarjetaAsignacion key={a.id || i} asig={a} ot={ot} onVerPDF={setPdfModal}
+              onEditar={puedeEditar && !mostrarForm ? iniciarEdicion : null} />
           ))}
         </div>
       )}
