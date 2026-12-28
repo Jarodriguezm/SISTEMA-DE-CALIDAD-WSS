@@ -788,8 +788,19 @@ function VisorActa({ acta, archivo, archivando, onArchivar }) {
             {acta.created_at && ` · Emitida ${new Date(acta.created_at).toLocaleString('es-CL')}`}
           </span>
           {archivo ? (
-            <a href={archivo.drive_url} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm"
-              title={archivo.nombre_archivo}>📄 Ver PDF</a>
+            <>
+              <a href={archivo.drive_url} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm"
+                title={archivo.nombre_archivo}>📄 Ver PDF</a>
+              {acta.modo !== 'manual' && (
+                <button type="button" className="btn btn-ghost btn-sm" disabled={archivando}
+                  title="Vuelve a generar el PDF con el formato vigente. Mismo N° y mismo contenido."
+                  onClick={() => {
+                    if (window.confirm(`Se generará de nuevo el PDF del acta ${codigoActa(acta)} con el formato vigente.\n\nEl número y el contenido NO cambian. El PDF anterior queda en Drive: bórralo a mano si ya no sirve.\n\n¿Continuar?`)) onArchivar()
+                  }}>
+                  {archivando ? 'Generando…' : '🔄 Regenerar PDF'}
+                </button>
+              )}
+            </>
           ) : acta.modo !== 'manual' ? (
             <button type="button" className="btn btn-secondary btn-sm" onClick={onArchivar} disabled={archivando}>
               {archivando ? 'Generando…' : '📄 Generar PDF y guardar en Drive'}
