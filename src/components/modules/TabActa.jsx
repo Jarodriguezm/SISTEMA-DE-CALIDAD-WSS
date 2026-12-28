@@ -70,31 +70,53 @@ function G4({ children }) { return <div style={{ display: 'grid', gridTemplateCo
 
 // ── Canvas firma ──────────────────────────────────────────────────────────────
 function FirmaCanvas({ label, value, onChange }) {
+  // El lienzo interno se ajusta al tamaño real en pantalla (y a la
+  // densidad del celular). Antes medía 280 px fijos aunque se viera más
+  // ancho: el trazo caía corrido y fuera de esa zona no dibujaba.
   const ref = useRef(null)
   const drawing = useRef(false)
+  const last = useRef(null)
+
+  function estilo(ctx) {
+    ctx.strokeStyle = '#1A3A5C'; ctx.fillStyle = '#1A3A5C'
+    ctx.lineWidth = 2.2; ctx.lineCap = 'round'; ctx.lineJoin = 'round'
+  }
 
   useEffect(() => {
-    const ctx = ref.current?.getContext('2d')
-    if (!ctx) return
-    ctx.strokeStyle = '#1A3A5C'
-    ctx.lineWidth = 2
-    ctx.lineCap = 'round'
-    ctx.lineJoin = 'round'
+    const c = ref.current
+    if (!c) return
+    let primera = true
+    const ajustar = () => {
+      const r = c.getBoundingClientRect()
+      if (!r.width) return
+      const dpr = window.devicePixelRatio || 1
+      const previo = primera ? null : c.toDataURL('image/png')
+      primera = false
+      c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr)
+      const ctx = c.getContext('2d')
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0); estilo(ctx)
+      const src = previo || value
+      if (src) { const img = new Image(); img.onload = () => ctx.drawImage(img, 0, 0, r.width, r.height); img.src = src }
+    }
+    ajustar()
+    let ancho = c.getBoundingClientRect().width
+    const onResize = () => { const w = c.getBoundingClientRect().width; if (Math.abs(w - ancho) > 2) { ancho = w; ajustar() } }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
   }, [])
 
   function pos(e) {
     const r = ref.current.getBoundingClientRect()
-    const t = e.touches?.[0]
-    return { x: (t ? t.clientX : e.clientX) - r.left, y: (t ? t.clientY : e.clientY) - r.top }
+    return { x: e.clientX - r.left, y: e.clientY - r.top }
   }
 
   function start(e) {
     e.preventDefault()
+    ref.current.setPointerCapture?.(e.pointerId)   // sigue el trazo aunque salga del recuadro
     drawing.current = true
-    const ctx = ref.current.getContext('2d')
-    ctx.beginPath()
-    const p = pos(e)
-    ctx.moveTo(p.x, p.y)
+    const ctx = ref.current.getContext('2d'); estilo(ctx)
+    const p = pos(e); last.current = p
+    ctx.beginPath(); ctx.arc(p.x, p.y, 1.1, 0, Math.PI * 2); ctx.fill()   // un toque deja un punto
   }
 
   function draw(e) {
@@ -102,16 +124,20 @@ function FirmaCanvas({ label, value, onChange }) {
     e.preventDefault()
     const ctx = ref.current.getContext('2d')
     const p = pos(e)
-    ctx.lineTo(p.x, p.y)
-    ctx.stroke()
-    onChange(ref.current.toDataURL('image/png'))
+    ctx.beginPath(); ctx.moveTo(last.current.x, last.current.y); ctx.lineTo(p.x, p.y); ctx.stroke()
+    last.current = p
   }
 
-  function stop() { drawing.current = false }
+  function stop(e) {
+    if (!drawing.current) return
+    drawing.current = false
+    ref.current.releasePointerCapture?.(e.pointerId)
+    onChange(ref.current.toDataURL('image/png'))   // se guarda al levantar, y se puede seguir firmando
+  }
 
   function clear() {
-    const ctx = ref.current.getContext('2d')
-    ctx.clearRect(0, 0, ref.current.width, ref.current.height)
+    const c = ref.current, ctx = c.getContext('2d')
+    ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, c.width, c.height); ctx.restore()
     onChange(null)
   }
 
@@ -119,13 +145,13 @@ function FirmaCanvas({ label, value, onChange }) {
     <div>
       <Lbl>{label}</Lbl>
       <canvas
-        ref={ref} width={280} height={110}
+        ref={ref}
         style={{
           border: '1px solid #CBD5E1', borderRadius: 6, cursor: 'crosshair',
-          display: 'block', touchAction: 'none', background: '#FAFBFF', width: '100%', height: 110,
+          display: 'block', touchAction: 'none', background: '#FAFBFF', width: '100%', height: 130,
+          userSelect: 'none', WebkitUserSelect: 'none',
         }}
-        onMouseDown={start} onMouseMove={draw} onMouseUp={stop} onMouseLeave={stop}
-        onTouchStart={start} onTouchMove={draw} onTouchEnd={stop}
+        onPointerDown={start} onPointerMove={draw} onPointerUp={stop} onPointerCancel={stop}
       />
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
         <button type="button" onClick={clear}
