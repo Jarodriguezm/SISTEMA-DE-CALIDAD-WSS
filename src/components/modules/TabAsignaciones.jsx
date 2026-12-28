@@ -65,7 +65,22 @@ const NORMAS_EJECUCION_BASE = [
   'SNT-TC-1A (2020)',       'CP-189 (2016)',
   // NCh (Normas Chilenas)
   'NCh 2619 (2004)',        'NCh 2620 (2004)',
+  // Izaje y levante — ediciones del alcance acreditado OI-377 (INN)
+  ...NORMAS_IZAJE_ALCANCE(),
 ]
+
+// Ediciones según el alcance de acreditación OI-377 (ver página Acreditaciones).
+// Si el INN actualiza el alcance, se cambia SOLO aquí.
+function NORMAS_IZAJE_ALCANCE() {
+  return [
+    'ASME B30.2 (2016)',  'ASME B30.3 (2019)',  'ASME B30.4 (2015)',
+    'ASME B30.5 (2018)',  'ASME B30.9 (2018)',  'ASME B30.10 (2019)',
+    'ASME B30.17 (2015)', 'ASME B30.18 (2016)', 'ASME B30.20 (2018)',
+    'ASME B30.22 (2016)', 'ASME B30.23 (2019)', 'ASME B30.24 (2018)',
+    'ASME B30.26 (2015)', 'ASME V (2019)',
+    'ANSI/ITSDF B56.1 (2020)', 'ANSI/ITSDF B56.6 (2021)',
+  ]
+}
 
 const NORMAS_EVALUACION_BASE = [
   // API — Recipientes, tuberías y tanques
@@ -88,9 +103,9 @@ const NORMAS_EVALUACION_BASE = [
   'ISO 5817 (2023)',         'ISO 10042 (2018)',         'ISO 13847 (2013)',
   // NCh
   'NCh 432 Of.1971',        'NCh 2369 (2003)',
-  // Grúas e izaje
-  'ASME B30.2 (2022)',       'ASME B30.5 (2021)',        'ASME B30.9 (2022)',
-  'ASME B30.20 (2021)',      'FEM 1.001 (2022)',
+  // Grúas e izaje — ediciones del alcance acreditado OI-377 (INN)
+  ...NORMAS_IZAJE_ALCANCE(),
+  'FEM 1.001 (2022)',
 ]
 
 function buildWAMensaje({ otNumero, cliente, contacto, telefonoCliente, fechaInspeccion, hora, sede,
