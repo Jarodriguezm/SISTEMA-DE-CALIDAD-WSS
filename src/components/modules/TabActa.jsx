@@ -9,6 +9,30 @@ import { useAuth } from '../../lib/AuthContext'
 
 const ENSAYOS = ['VT','CD','PT','MT','UT','T','CG','CTK','CS','CV','PN','UTT','PH','Otros']
 
+// ── Datos que vienen de la asignación ────────────────────────────────────────
+// La asignación guarda listas como texto ("A, B" o "A · B") y los equipos
+// anexados al final de la descripción: "Equipos/instrumentos: COD — Nombre, ..."
+const MARCA_EQUIPOS = 'Equipos/instrumentos:'
+const listaTexto = s => String(s || '').split(/\s*[·,;]\s*/).map(x => x.trim()).filter(Boolean)
+
+function equiposDeAsignacion(asig) {
+  const d = String(asig?.descripcion_actividad || '')
+  const i = d.indexOf(MARCA_EQUIPOS)
+  if (i < 0) return []
+  return d.slice(i + MARCA_EQUIPOS.length).split(/\s*,\s*/).map(x => x.trim()).filter(Boolean).map(x => {
+    const p = x.split(/\s+[—–]\s+/)
+    return p.length >= 2 ? { codigo: p[0].trim(), nombre: p.slice(1).join(' — ').trim() } : { nombre: x, codigo: '' }
+  })
+}
+
+function ordenarAsignaciones(lista) {
+  return [...(lista || [])].sort((a, b) =>
+    String(b.fecha_inspeccion || '').localeCompare(String(a.fecha_inspeccion || '')) ||
+    String(b.created_at || '').localeCompare(String(a.created_at || '')))
+}
+
+const fechaCL = f => f ? String(f).slice(0, 10).split('-').reverse().join('-') : '—'
+
 // ── Helpers de estilo ─────────────────────────────────────────────────────────
 const inp = {
   width: '100%', padding: '7px 10px', border: '1px solid #CBD5E1',
@@ -120,38 +144,39 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState('')
 
+  const inspAsig = listaTexto(asignacion?.inspectores_asignados)
+  const eqAsig   = equiposDeAsignacion(asignacion)
+
   const [form, setForm] = useState({
     // Cliente
     solicitante:            ot.cliente || '',
     atencion:               ot.contacto || '',
     direccion:              ot.direccion_faena || '',
-    fecha_inspeccion:       asignacion?.fecha_inspeccion?.split('T')[0] || new Date().toISOString().split('T')[0],
-    // Técnica
+    fecha_inspeccion:       asignacion?.fecha_inspeccion ? String(asignacion.fecha_inspeccion).slice(0, 10) : new Date().toISOString().split('T')[0],
+    // Técnica (desde la asignación)
     proyecto:               '',
-    procedimientos_wss:     asignacion?.procedimientos || '',
-    norma_evaluacion:       asignacion?.norma_evaluacion || '',
-    norma_ejecucion:        asignacion?.norma_ejecucion || '',
+    procedimientos_wss:     listaTexto(asignacion?.procedimientos).join(', '),
+    norma_evaluacion:       listaTexto(asignacion?.norma_evaluacion).join(', '),
+    norma_ejecucion:        listaTexto(asignacion?.norma_ejecucion).join(', '),
     material:               '',
     tipo_junta:             '',
     espesor_material:       '',
     proceso_soldadura:      '',
     n_req_calidad:          '',
     // Inspector
-    inspectores_nombres:    asignacion?.inspectores_asignados || ot.inspector || '',
+    inspectores_nombres:    inspAsig.length ? inspAsig.join(', ') : (ot.inspector || ''),
     nivel_snt_tc1a:         '',
     condicion_superficial:  '',
     iluminacion:            '',
     temp_material:          '',
     // Ensayos
-    ensayos:                asignacion?.tipos_inspeccion
-                              ? asignacion.tipos_inspeccion.split(',').map(s => s.trim()).filter(Boolean)
-                              : [],
+    ensayos:                listaTexto(asignacion?.tipos_inspeccion),
     // Alcances
     alcances_resultados:    '',
-    // Equipos
-    equipos:                [{ nombre: '', codigo: '' }],
+    // Equipos (desde la asignación)
+    equipos:                eqAsig.length ? eqAsig : [{ nombre: '', codigo: '' }],
     // Horarios
-    horario_terreno_inicio: asignacion?.hora || '',
+    horario_terreno_inicio: asignacion?.hora ? String(asignacion.hora).slice(0, 5) : '',
     horario_terreno_fin:    '',
     horario_viaje_inicio:   '',
     horario_viaje_fin:      '',
@@ -160,7 +185,7 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
     cargo_cliente:          '',
     firma_cliente_b64:      null,
     sede_wss:               ot.sede || '',
-    nombre_inspector_firma: asignacion?.inspectores_asignados?.split(',')[0]?.trim() || ot.inspector || '',
+    nombre_inspector_firma: inspAsig[0] || ot.inspector || '',
     firma_inspector_b64:    null,
   })
 
@@ -197,6 +222,9 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
         atencion:               form.atencion,
         direccion:              form.direccion,
         fecha_inspeccion:       form.fecha_inspeccion,
+        // El acta digital es de un día. Se graba igual para que la columna
+        // nunca quede nula y el calendario no tenga que adivinar.
+        fecha_inspeccion_fin:   form.fecha_inspeccion,
         proyecto:               form.proyecto || null,
         procedimientos_wss:     form.procedimientos_wss || null,
         norma_evaluacion:       form.norma_evaluacion || null,
@@ -270,6 +298,20 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
       {error && (
         <div style={{ background: '#FEE2E2', border: '1px solid #FCA5A5', borderRadius: 8, padding: '10px 14px', fontSize: 13, color: '#991B1B', marginBottom: 16 }}>
           ⚠️ {error}
+        </div>
+      )}
+
+      {asignacion ? (
+        <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 8, padding: '10px 14px', fontSize: 12.5, color: '#1E3A8A', marginBottom: 16, lineHeight: 1.6 }}>
+          📋 <b>Datos traídos de la asignación del {fechaCL(asignacion.fecha_inspeccion)}</b>
+          {asignacion.supervisor ? <> · Supervisor: {asignacion.supervisor}</> : null}
+          <br />Inspectores, procedimientos, normas, ensayos y equipos ya vienen llenos.
+          Si en terreno se usó algo distinto, corrígelo aquí: el acta debe reflejar lo que realmente se hizo.
+        </div>
+      ) : (
+        <div style={{ background: '#FEF3C7', border: '1px solid #FCD34D', borderRadius: 8, padding: '10px 14px', fontSize: 12.5, color: '#92400E', marginBottom: 16 }}>
+          ⚠️ Esta OT no tiene asignación registrada. Los datos técnicos hay que llenarlos a mano
+          (o pedir al supervisor que cree la asignación primero).
         </div>
       )}
 
@@ -370,7 +412,7 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
       {/* 4. Ensayos */}
       <Seccion titulo="Ensayos (marcar los aplicables)">
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-          {ENSAYOS.map(tipo => {
+          {[...ENSAYOS, ...form.ensayos.filter(e => !ENSAYOS.includes(e))].map(tipo => {
             const sel = form.ensayos.includes(tipo)
             return (
               <button key={tipo} type="button" onClick={() => toggleEnsayo(tipo)}
@@ -526,6 +568,10 @@ function SubirActaManual({ ot, onGuardada, onCancel }) {
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState('')
   const [numeroManual, setNumeroManual] = useState('')
+  // La fecha de ejecución no se puede deducir: la fecha en que se sube la
+  // foto no es la fecha en que se hizo el trabajo. Hay que preguntarla.
+  const [fechaIni, setFechaIni] = useState('')
+  const [fechaFin, setFechaFin] = useState('')
 
   function onFile(e) {
     const f = e.target.files[0]
@@ -537,6 +583,10 @@ function SubirActaManual({ ot, onGuardada, onCancel }) {
 
   async function guardar() {
     if (!archivo) { setError('Selecciona una foto o archivo del acta'); return }
+    if (!fechaIni) { setError('Indica la fecha en que se ejecutó la inspección'); return }
+    const hoy = new Date().toISOString().slice(0, 10)
+    if (fechaIni > hoy) { setError('La fecha de ejecución no puede ser futura'); return }
+    if (fechaFin && fechaFin < fechaIni) { setError('El término no puede ser anterior al inicio'); return }
     setGuardando(true)
     setError('')
     try {
@@ -564,6 +614,8 @@ function SubirActaManual({ ot, onGuardada, onCancel }) {
           ot_numero:          ot.ot_numero,
           solicitante:        ot.cliente || '',
           sede_wss:           sede,
+          fecha_inspeccion:   fechaIni,
+          fecha_inspeccion_fin: fechaFin || fechaIni,
           modo:               'manual',
           imagen_manual_url,
           numero_acta_manual: numeroManual || null,
@@ -605,6 +657,27 @@ function SubirActaManual({ ot, onGuardada, onCancel }) {
         <input style={{ ...inp, maxWidth: 200 }} value={numeroManual} onChange={e => setNumeroManual(e.target.value)} placeholder="Ej: 4193" />
       </div>
 
+      <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', marginBottom: 16 }}>
+        <div>
+          <Lbl>Fecha en que se ejecutó *</Lbl>
+          <input type="date" style={{ ...inp, maxWidth: 190 }} max={new Date().toISOString().slice(0, 10)}
+            value={fechaIni}
+            onChange={e => { setFechaIni(e.target.value); if (error) setError('')
+                             if (e.target.value && (!fechaFin || fechaFin < e.target.value)) setFechaFin(e.target.value) }} />
+        </div>
+        <div>
+          <Lbl>Fecha de término (si duró varios días)</Lbl>
+          <input type="date" style={{ ...inp, maxWidth: 190 }} min={fechaIni || undefined}
+            max={new Date().toISOString().slice(0, 10)}
+            value={fechaFin} onChange={e => { setFechaFin(e.target.value); if (error) setError('') }} />
+        </div>
+      </div>
+      <div style={{ fontSize: 12, color: '#92400E', background: '#FFFBEB', border: '1px solid #FCD34D',
+                    borderRadius: 8, padding: '9px 13px', marginBottom: 18, lineHeight: 1.55 }}>
+        Pon la fecha en que <b>se hizo el trabajo en terreno</b>, no la de hoy. Es el dato que
+        queda como evidencia de cuándo se ejecutó la inspección, y el que usa el calendario.
+      </div>
+
       <div style={{ marginBottom: 20 }}>
         <Lbl>Foto / Scan del Acta (JPG, PNG o PDF)</Lbl>
         <label style={{
@@ -636,7 +709,7 @@ function SubirActaManual({ ot, onGuardada, onCancel }) {
 
       <div style={{ display: 'flex', gap: 12, justifyContent: 'flex-end' }}>
         <button type="button" className="btn btn-ghost" onClick={onCancel} disabled={guardando}>Cancelar</button>
-        <button type="button" className="btn btn-primary" onClick={guardar} disabled={guardando || !archivo}
+        <button type="button" className="btn btn-primary" onClick={guardar} disabled={guardando || !archivo || !fechaIni}
           style={{ minWidth: 140 }}>
           {guardando ? (
             <><span className="spinner" style={{ width: 14, height: 14, borderWidth: 2 }} /> Subiendo...</>
@@ -737,8 +810,19 @@ export default function TabActa({ ot, asignaciones = [], onActaCreada }) {
   const [cargando, setCargando] = useState(true)
   const [exito, setExito] = useState(null)             // número acta recién creada
 
-  // Última asignación para pre-llenar campos
-  const ultimaAsig = asignaciones[asignaciones.length - 1] || null
+  // Asignaciones para pre-llenar el acta: la más reciente por defecto.
+  // Si no llegan desde la página, se cargan aquí.
+  const [asigs, setAsigs] = useState(() => ordenarAsignaciones(asignaciones))
+  const [asigIdx, setAsigIdx] = useState(0)
+  const asigSel = asigs[asigIdx] || null
+
+  useEffect(() => {
+    if (asignaciones?.length) { setAsigs(ordenarAsignaciones(asignaciones)); setAsigIdx(0); return }
+    let vivo = true
+    supabase.rpc('obtener_asignaciones_por_ot', { p_ot_numero: ot.ot_numero })
+      .then(({ data }) => { if (vivo && data?.length) { setAsigs(ordenarAsignaciones(data)); setAsigIdx(0) } })
+    return () => { vivo = false }
+  }, [ot.ot_numero, asignaciones])
 
   useEffect(() => { cargarActas() }, [ot.ot_numero])
 
@@ -798,7 +882,20 @@ export default function TabActa({ ot, asignaciones = [], onActaCreada }) {
         <button className="btn btn-ghost btn-sm" onClick={() => setPantalla('lista')} style={{ marginBottom: 16 }}>
           ← Volver
         </button>
-        <FormActaDigital ot={ot} asignacion={ultimaAsig} onGuardada={handleGuardada} onCancel={() => setPantalla('lista')} />
+        {asigs.length > 1 && (
+          <div style={{ marginBottom: 14, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 12, fontWeight: 700, color: '#1A3A5C' }}>Esta OT tiene {asigs.length} asignaciones. Usar datos de:</span>
+            <select value={asigIdx} onChange={e => setAsigIdx(Number(e.target.value))}
+              style={{ ...inp, width: 'auto', minWidth: 280 }}>
+              {asigs.map((a, i) => (
+                <option key={a.id || i} value={i}>
+                  {fechaCL(a.fecha_inspeccion)} · {listaTexto(a.inspectores_asignados).join(', ') || 'sin inspector'}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+        <FormActaDigital key={asigSel?.id || asigIdx} ot={ot} asignacion={asigSel} onGuardada={handleGuardada} onCancel={() => setPantalla('lista')} />
       </div>
     )
   }
