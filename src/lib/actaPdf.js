@@ -15,8 +15,10 @@ import { supabase } from './supabase'
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 const fechaCL = f => f ? String(f).slice(0, 10).split('-').reverse().join('-') : '—'
 const hhmm = h => h ? String(h).slice(0, 5) : '—'
-import { BRAND } from './brandingConfig'
-const LOGO_WSS = BRAND?.logoColor || '/assets/wss-logo-horizontal-color.png'
+import { LOGO_WSS_DATAURI, LOGO_WSS_PROP } from './logoWss'
+// Logo embebido (limpio, sin el cuadriculado de fondo del archivo original y
+// sin depender de que el navegador lo descargue antes de dibujar el PDF).
+const LOGO_WSS = LOGO_WSS_DATAURI
 // Control documental REG-DII-001. Fecha FIJA de la revisión vigente:
 // solo se cambia cuando se emite una nueva revisión del registro.
 export const REVISION_ACTA = { numero: '05', fecha: '28.12.2026' }
@@ -57,7 +59,8 @@ export function htmlActa(a, ot) {
   <table style="width:100%;border-collapse:collapse;margin-bottom:8px">
     <tr>
       <td style="border:1px solid #9CA3AF;padding:6px 8px;width:24%;text-align:center;vertical-align:middle">
-        <img src="${LOGO_WSS}" alt="WSS" style="width:150px;height:auto;display:block;margin:0 auto" />
+        <img src="${LOGO_WSS}" alt="WSS" width="160" height="${Math.round(160 / LOGO_WSS_PROP)}"
+          style="width:160px;height:${Math.round(160 / LOGO_WSS_PROP)}px;max-width:none;max-height:none;object-fit:contain;display:block;margin:0 auto" />
       </td>
       <td style="border:1px solid #9CA3AF;padding:8px 10px;vertical-align:middle">
         <div style="font-size:17px;font-weight:900;color:#1A3A5C">ACTA DE TERRENO</div>
