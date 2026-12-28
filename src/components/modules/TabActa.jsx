@@ -6,6 +6,26 @@
 import { useState, useRef, useEffect } from 'react'
 import { supabase } from '../../lib/supabase'
 import { useAuth } from '../../lib/AuthContext'
+import { generarPdfActa, guardarArchivoActa, nombreArchivoActa, codigoActa, REVISION_ACTA } from '../../lib/actaPdf'
+
+// Tras guardar el acta: genera el PDF (digital) o toma el archivo (manual),
+// lo sube a la carpeta Drive de la etapa 08 con el N° correlativo en el
+// nombre. Si falla, el acta igual queda guardada y se puede reintentar.
+async function archivarActa(acta, ot, usuario, archivoManual = null) {
+  try {
+    let blob, nombre
+    if (archivoManual) {
+      const ext = (archivoManual.name.split('.').pop() || 'pdf').toLowerCase()
+      blob = archivoManual; nombre = nombreArchivoActa(acta, ot, ext)
+    } else {
+      blob = await generarPdfActa(acta, ot); nombre = nombreArchivoActa(acta, ot)
+    }
+    const r = await guardarArchivoActa(blob, nombre, ot, usuario)
+    return { ...r, nombre }
+  } catch (e) {
+    return { error: e.message || 'No se pudo generar o subir el archivo' }
+  }
+}
 
 const ENSAYOS = ['VT','CD','PT','MT','UT','T','CG','CTK','CS','CV','PN','UTT','PH','Otros']
 
@@ -70,31 +90,53 @@ function G4({ children }) { return <div style={{ display: 'grid', gridTemplateCo
 
 // ── Canvas firma ──────────────────────────────────────────────────────────────
 function FirmaCanvas({ label, value, onChange }) {
+  // El lienzo interno se ajusta al tamaño real en pantalla (y a la
+  // densidad del celular). Antes medía 280 px fijos aunque se viera más
+  // ancho: el trazo caía corrido y fuera de esa zona no dibujaba.
   const ref = useRef(null)
   const drawing = useRef(false)
+  const last = useRef(null)
+
+  function estilo(ctx) {
+    ctx.strokeStyle = '#1A3A5C'; ctx.fillStyle = '#1A3A5C'
+    ctx.lineWidth = 2.2; ctx.lineCap = 'round'; ctx.lineJoin = 'round'
+  }
 
   useEffect(() => {
-    const ctx = ref.current?.getContext('2d')
-    if (!ctx) return
-    ctx.strokeStyle = '#1A3A5C'
-    ctx.lineWidth = 2
-    ctx.lineCap = 'round'
-    ctx.lineJoin = 'round'
+    const c = ref.current
+    if (!c) return
+    let primera = true
+    const ajustar = () => {
+      const r = c.getBoundingClientRect()
+      if (!r.width) return
+      const dpr = window.devicePixelRatio || 1
+      const previo = primera ? null : c.toDataURL('image/png')
+      primera = false
+      c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr)
+      const ctx = c.getContext('2d')
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0); estilo(ctx)
+      const src = previo || value
+      if (src) { const img = new Image(); img.onload = () => ctx.drawImage(img, 0, 0, r.width, r.height); img.src = src }
+    }
+    ajustar()
+    let ancho = c.getBoundingClientRect().width
+    const onResize = () => { const w = c.getBoundingClientRect().width; if (Math.abs(w - ancho) > 2) { ancho = w; ajustar() } }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
   }, [])
 
   function pos(e) {
     const r = ref.current.getBoundingClientRect()
-    const t = e.touches?.[0]
-    return { x: (t ? t.clientX : e.clientX) - r.left, y: (t ? t.clientY : e.clientY) - r.top }
+    return { x: e.clientX - r.left, y: e.clientY - r.top }
   }
 
   function start(e) {
     e.preventDefault()
+    ref.current.setPointerCapture?.(e.pointerId)   // sigue el trazo aunque salga del recuadro
     drawing.current = true
-    const ctx = ref.current.getContext('2d')
-    ctx.beginPath()
-    const p = pos(e)
-    ctx.moveTo(p.x, p.y)
+    const ctx = ref.current.getContext('2d'); estilo(ctx)
+    const p = pos(e); last.current = p
+    ctx.beginPath(); ctx.arc(p.x, p.y, 1.1, 0, Math.PI * 2); ctx.fill()   // un toque deja un punto
   }
 
   function draw(e) {
@@ -102,16 +144,20 @@ function FirmaCanvas({ label, value, onChange }) {
     e.preventDefault()
     const ctx = ref.current.getContext('2d')
     const p = pos(e)
-    ctx.lineTo(p.x, p.y)
-    ctx.stroke()
-    onChange(ref.current.toDataURL('image/png'))
+    ctx.beginPath(); ctx.moveTo(last.current.x, last.current.y); ctx.lineTo(p.x, p.y); ctx.stroke()
+    last.current = p
   }
 
-  function stop() { drawing.current = false }
+  function stop(e) {
+    if (!drawing.current) return
+    drawing.current = false
+    ref.current.releasePointerCapture?.(e.pointerId)
+    onChange(ref.current.toDataURL('image/png'))   // se guarda al levantar, y se puede seguir firmando
+  }
 
   function clear() {
-    const ctx = ref.current.getContext('2d')
-    ctx.clearRect(0, 0, ref.current.width, ref.current.height)
+    const c = ref.current, ctx = c.getContext('2d')
+    ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, c.width, c.height); ctx.restore()
     onChange(null)
   }
 
@@ -119,13 +165,13 @@ function FirmaCanvas({ label, value, onChange }) {
     <div>
       <Lbl>{label}</Lbl>
       <canvas
-        ref={ref} width={280} height={110}
+        ref={ref}
         style={{
           border: '1px solid #CBD5E1', borderRadius: 6, cursor: 'crosshair',
-          display: 'block', touchAction: 'none', background: '#FAFBFF', width: '100%', height: 110,
+          display: 'block', touchAction: 'none', background: '#FAFBFF', width: '100%', height: 130,
+          userSelect: 'none', WebkitUserSelect: 'none',
         }}
-        onMouseDown={start} onMouseMove={draw} onMouseUp={stop} onMouseLeave={stop}
-        onTouchStart={start} onTouchMove={draw} onTouchEnd={stop}
+        onPointerDown={start} onPointerMove={draw} onPointerUp={stop} onPointerCancel={stop}
       />
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4 }}>
         <button type="button" onClick={clear}
@@ -268,7 +314,8 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
       }
       if (insErr) throw insErr
 
-      onGuardada(`D-${numero_acta}`)
+      const info = await archivarActa({ ...payload, created_at: new Date().toISOString() }, ot, usuario)
+      onGuardada(`D-${numero_acta}`, info)
     } catch (e) {
       setError(e.message || 'Error al guardar el acta')
     } finally {
@@ -290,7 +337,7 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
         </div>
         <div style={{ textAlign: 'right', fontSize: 11, color: '#64748B', lineHeight: 1.8 }}>
           <div><b>REG-DII-001</b></div>
-          <div>Revisión: 04 · 08.08.2024</div>
+          <div>Revisión: {REVISION_ACTA.numero} · {REVISION_ACTA.fecha}</div>
           <div style={{ fontSize: 13, color: '#185FA5', fontWeight: 700 }}>N° se asignará al guardar</div>
         </div>
       </div>
@@ -552,7 +599,7 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
         <button type="button" className="btn btn-primary" onClick={guardar} disabled={guardando}
           style={{ minWidth: 140 }}>
           {guardando ? (
-            <><span className="spinner" style={{ width: 14, height: 14, borderWidth: 2 }} /> Guardando...</>
+            <><span className="spinner" style={{ width: 14, height: 14, borderWidth: 2 }} /> Emitiendo, generando PDF y guardando en Drive…</>
           ) : '✓ Emitir Acta REG-DII-001'}
         </button>
       </div>
@@ -629,7 +676,8 @@ function SubirActaManual({ ot, onGuardada, onCancel }) {
       }
       if (insErr) throw insErr
 
-      onGuardada(`D-${numero_acta}`)
+      const info = await archivarActa({ numero_acta, codigo_acta: `D-${numero_acta}`, modo: 'manual', ot_numero: ot.ot_numero }, ot, usuario, archivo)
+      onGuardada(`D-${numero_acta}`, info)
     } catch (e) {
       setError(e.message || 'Error al subir el acta')
     } finally {
@@ -721,7 +769,7 @@ function SubirActaManual({ ot, onGuardada, onCancel }) {
 }
 
 // ── Visor de acta existente ───────────────────────────────────────────────────
-function VisorActa({ acta }) {
+function VisorActa({ acta, archivo, archivando, onArchivar }) {
   return (
     <div className="card" style={{ borderLeft: '4px solid var(--verde)', marginBottom: 14 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
@@ -734,9 +782,19 @@ function VisorActa({ acta }) {
           )}
           <span className="badge badge-green" style={{ marginLeft: 8 }}>{acta.estado}</span>
         </div>
-        <div style={{ fontSize: 12, color: '#64748B' }}>
-          {acta.fecha_inspeccion ? new Date(acta.fecha_inspeccion).toLocaleDateString('es-CL') : acta.fecha_inspeccion}
-          {acta.created_at && ` · Emitida ${new Date(acta.created_at).toLocaleString('es-CL')}`}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 12, color: '#64748B' }}>
+            {acta.fecha_inspeccion ? fechaCL(acta.fecha_inspeccion) : '—'}
+            {acta.created_at && ` · Emitida ${new Date(acta.created_at).toLocaleString('es-CL')}`}
+          </span>
+          {archivo ? (
+            <a href={archivo.drive_url} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm"
+              title={archivo.nombre_archivo}>📄 Ver PDF</a>
+          ) : acta.modo !== 'manual' ? (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onArchivar} disabled={archivando}>
+              {archivando ? 'Generando…' : '📄 Generar PDF y guardar en Drive'}
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -824,39 +882,53 @@ export default function TabActa({ ot, asignaciones = [], onActaCreada }) {
     return () => { vivo = false }
   }, [ot.ot_numero, asignaciones])
 
+  const { usuario } = useAuth()
+  const [archivos, setArchivos] = useState([])        // documentos_ot tipo 'acta'
+  const [archivando, setArchivando] = useState(null)  // id del acta que se está archivando
+
   useEffect(() => { cargarActas() }, [ot.ot_numero])
 
   async function cargarActas() {
     setCargando(true)
     try {
-      const { data } = await supabase
-        .from('actas_terreno')
-        .select('*')
-        .eq('ot_numero', ot.ot_numero)
-        .order('created_at', { ascending: false })
+      const [{ data }, { data: docs }] = await Promise.all([
+        supabase.from('actas_terreno').select('*').eq('ot_numero', ot.ot_numero).order('created_at', { ascending: false }),
+        supabase.from('documentos_ot').select('id,nombre_archivo,drive_url,created_at').eq('ot_numero', ot.ot_numero).eq('tipo', 'acta').order('created_at', { ascending: false }),
+      ])
       setActas(data || [])
+      setArchivos(docs || [])
     } catch { /* silencioso */ } finally { setCargando(false) }
   }
 
-  async function handleGuardada(numero) {
-    setExito(numero)
+  // El archivo de cada acta se reconoce por su N° correlativo en el nombre
+  function archivoDe(acta) {
+    const cod = codigoActa(acta).replace(/[^a-zA-Z0-9-]/g, '')
+    return archivos.find(d => d.drive_url && new RegExp(`_${cod}_`).test(d.nombre_archivo || '')) || null
+  }
+
+  async function reArchivar(acta) {
+    setArchivando(acta.id)
+    const info = await archivarActa(acta, ot, usuario)
+    setArchivando(null)
+    if (info.error) { alert(`No se pudo guardar el PDF: ${info.error}`); return }
+    if (info.url) window.open(info.url, '_blank', 'noopener')
+    cargarActas(); onActaCreada && onActaCreada()
+  }
+
+  async function handleGuardada(numero, info = {}) {
+    setExito({ numero, ...info })
     setPantalla('lista')
     cargarActas()
-    // Registrar en documentos_ot para que el paso 08 muestre "Completada"
-    // Verificar si ya existe un registro para esta OT con tipo='acta'
-    const { data: docExist } = await supabase
-      .from('documentos_ot')
-      .select('id')
-      .eq('ot_numero', ot.ot_numero)
-      .eq('tipo', 'acta')
-      .maybeSingle()
-    if (!docExist) {
-      await supabase.from('documentos_ot').insert({
-        ot_numero:      ot.ot_numero,
-        tipo:           'acta',
-        nombre_archivo: `Acta ${numero}`,
-        subido_por:     'Inspector',
-      })
+    // Si no se pudo archivar el PDF, igual se marca la etapa 08 como hecha
+    if (!info.url) {
+      const { data: docExist } = await supabase
+        .from('documentos_ot').select('id')
+        .eq('ot_numero', ot.ot_numero).eq('tipo', 'acta').limit(1)
+      if (!docExist?.length) {
+        await supabase.from('documentos_ot').insert({
+          ot_numero: ot.ot_numero, tipo: 'acta', nombre_archivo: `Acta ${numero}`, subido_por: 'Inspector',
+        })
+      }
     }
     onActaCreada && onActaCreada()
   }
@@ -868,8 +940,22 @@ export default function TabActa({ ot, asignaciones = [], onActaCreada }) {
     return (
       <div style={{ textAlign: 'center', padding: '48px 24px' }}>
         <div style={{ fontSize: 52, marginBottom: 16 }}>✅</div>
-        <h2 style={{ color: '#1A3A5C', marginBottom: 8 }}>Acta N° {exito} emitida</h2>
-        <p style={{ color: '#64748B', marginBottom: 24 }}>Registrada correctamente para la OT {ot.ot_numero}</p>
+        <h2 style={{ color: '#1A3A5C', marginBottom: 8 }}>Acta N° {exito.numero} emitida</h2>
+        <p style={{ color: '#64748B', marginBottom: 16 }}>Registrada correctamente para la OT {ot.ot_numero}</p>
+        {exito.url ? (
+          <div style={{ marginBottom: 22 }}>
+            <div style={{ fontSize: 13, color: '#166534', marginBottom: 10 }}>
+              {exito.enDrive ? '📁 Guardada en la carpeta Drive de la OT (08 · Acta)' : '💾 Guardada en el portal (la OT no tiene carpeta Drive vinculada para el Acta)'}
+              <br /><span style={{ fontFamily: 'monospace', fontSize: 12 }}>{exito.nombre}</span>
+            </div>
+            <a href={exito.url} target="_blank" rel="noreferrer" className="btn btn-secondary">📄 Ver PDF</a>
+          </div>
+        ) : exito.error ? (
+          <div style={{ background: '#FEF3C7', border: '1px solid #FCD34D', borderRadius: 8, padding: '10px 14px', fontSize: 13, color: '#92400E', margin: '0 auto 22px', maxWidth: 520 }}>
+            ⚠️ El acta quedó guardada con su número, pero el PDF no se pudo subir: {exito.error}.
+            <br />Desde la lista puedes usar <b>“📄 Generar PDF”</b> para reintentar.
+          </div>
+        ) : null}
         <button className="btn btn-primary" onClick={() => setExito(null)}>Ver actas</button>
       </div>
     )
@@ -940,7 +1026,10 @@ export default function TabActa({ ot, asignaciones = [], onActaCreada }) {
           <div style={{ fontSize: 12, color: '#64748B', marginBottom: 12 }}>
             {actas.length} acta{actas.length > 1 ? 's' : ''} emitida{actas.length > 1 ? 's' : ''}
           </div>
-          {actas.map(a => <VisorActa key={a.id} acta={a} />)}
+          {actas.map(a => (
+            <VisorActa key={a.id} acta={a} archivo={archivoDe(a)}
+              archivando={archivando === a.id} onArchivar={() => reArchivar(a)} />
+          ))}
         </div>
       )}
     </div>
