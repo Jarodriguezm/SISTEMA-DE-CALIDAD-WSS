@@ -1092,6 +1092,26 @@ export default function NuevoInforme() {
   // Carga todo lo guardado en la base para corregirlo y volver a generarlo.
   // Solo informes no aprobados ni enviados: al guardar se ACTUALIZA el mismo
   // registro (mismo número de informe), no se crea uno nuevo.
+  // ── Número oficial DII: reservados libres de la OT ───────────────────────
+  const [reservadosOT, setReservadosOT]   = useState([])
+  const [numeroElegido, setNumeroElegido] = useState('')   // '' = siguiente correlativo
+  useEffect(() => {
+    const ot = otCargada?.ot_numero
+    if (!ot) { setReservadosOT([]); return }
+    supabase.from('numeros_informe').select('id,codigo_informe,area,producto,estado,informe_id')
+      .eq('ot_numero', ot).eq('estado', 'Reservado').is('informe_id', null)
+      .order('numero_correlativo')
+      .then(({ data, error }) => { if (!error) setReservadosOT(data || []) })
+  }, [otCargada?.ot_numero])
+
+  async function asignarNumeroDII(informeId, numeroId) {
+    const { data, error } = await supabase.rpc('fn_informe_asignar_numero', {
+      p_informe_id: String(informeId), p_numero_id: numeroId || null,
+    })
+    if (error) throw new Error(`El informe se guardó, pero no se le pudo asignar número DII: ${error.message}`)
+    return data
+  }
+
   const desdeId = searchParams.get('desde')
   const [editandoInforme, setEditandoInforme] = useState(null)   // { id, numero, estado }
   const [errorEdicion, setErrorEdicion]       = useState('')
@@ -1677,6 +1697,9 @@ export default function NuevoInforme() {
       setGuardando(false)
       if (eUpd) { setErrorGuardar(eUpd.message); return }
       if (!upd?.length) { setErrorGuardar('No se guardaron los cambios: no tienes permiso para modificar este informe (o ya fue aprobado).'); return }
+      if (estado !== 'BORRADOR') {
+        try { await asignarNumeroDII(editandoInforme.id, numeroElegido) } catch (e) { alert(e.message) }
+      }
       if (tipo === 'IZAJE' && estado !== 'BORRADOR') await registrarMedicionesGrilletes(editandoInforme.id, elementosIzaje, general)
       try { localStorage.removeItem('wss_borrador_informe') } catch {}
       navigate(`/informes/${editandoInforme.id}`)
@@ -1699,11 +1722,16 @@ export default function NuevoInforme() {
         setGuardando(false)
         const err = r1.error || r2.error
         if (err) { setErrorGuardar(err.message); return }
+        let n1 = r1.data.id, n2 = r2.data.id
         if (estado !== 'BORRADOR') {
+          try {
+            n1 = await asignarNumeroDII(r1.data.id, numeroElegido)
+            n2 = await asignarNumeroDII(r2.data.id, null)
+          } catch (e) { alert(e.message) }
           await registrarMedicionesGrilletes(r1.data.id, cumpleItems, general)
           await registrarMedicionesGrilletes(r2.data.id, noCumpleItems, general)
         }
-        alert(`Se generaron 2 informes IZAJE:\n✅ Aceptados → ID ${r1.data.id}\n❌ Rechazados → ID ${r2.data.id}`)
+        alert(`Se generaron 2 informes IZAJE:\n✅ Aceptados → ${n1}\n❌ Rechazados → ${n2}`)
         try { localStorage.removeItem('wss_borrador_informe') } catch {}
         navigate(`/informes/${r1.data.id}`)
         return
@@ -1723,6 +1751,9 @@ export default function NuevoInforme() {
         setErrorGuardar(error.message)
       }
       return
+    }
+    if (estado !== 'BORRADOR') {
+      try { await asignarNumeroDII(data.id, numeroElegido) } catch (e) { alert(e.message) }
     }
     if (tipo === 'IZAJE' && estado !== 'BORRADOR') {
       await registrarMedicionesGrilletes(data.id, elementosIzaje, general)
@@ -3599,6 +3630,19 @@ export default function NuevoInforme() {
             <button className="btn btn-secondary" onClick={() => navigate('/informes')} disabled={guardando}>
               Cancelar
             </button>
+            {otCargada && !String(editandoInforme?.numero || '').startsWith('DII-') && (
+              <label style={{ display:'flex', alignItems:'center', gap:6, fontSize:12, color:'#1E3A5F', alignSelf:'center' }}
+                title="El número oficial DII se asigna al enviar a revisión. Los borradores no consumen número.">
+                N° informe:
+                <select className="input" value={numeroElegido} onChange={e => setNumeroElegido(e.target.value)}
+                  style={{ fontSize:12, padding:'4px 6px', width:'auto' }}>
+                  <option value="">Siguiente correlativo DII</option>
+                  {reservadosOT.map(r => (
+                    <option key={r.id} value={r.id}>{r.codigo_informe} · reservado {r.area || ''}{r.producto ? ` · ${String(r.producto).slice(0, 30)}` : ''}</option>
+                  ))}
+                </select>
+              </label>
+            )}
             {ultimoGuardado && (
               <span style={{ fontSize: 12, alignSelf: 'center', color: ultimoGuardado === 'error' ? '#B91C1C' : '#16A34A' }}
                 title="Se guarda solo en este equipo, 1 segundo después de cada cambio">
