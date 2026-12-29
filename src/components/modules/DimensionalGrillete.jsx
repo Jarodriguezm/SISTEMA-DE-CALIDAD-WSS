@@ -26,7 +26,9 @@ const COL_MED = { pin: 'pin_mm', cuerpo: 'cuerpo_mm', abertura: 'abertura_mm', l
 const COL_REF = { pin: 'ref_pin_mm', cuerpo: 'ref_cuerpo_mm', abertura: 'ref_abertura_mm', largo: 'ref_largo_mm' }
 
 const num = v => { const n = parseFloat(String(v ?? '').replace(',', '.')); return Number.isFinite(n) && n > 0 ? n : null }
-const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, '')
+// Normaliza para comparar: sin tildes, espacios, comillas ni "pulg" (5/8", 5/8 pulg, 5/8 → 5/8)
+const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  .replace(/pulgadas?|pulg\.?|in\b/g, '').replace(/["'”″\s-]/g, '')   // "1-1/8" = "1 1/8"
 
 let cacheCatalogo = null
 async function cargarCatalogo() {
