@@ -32,8 +32,66 @@ export default async function handler(req, res) {
   const apiKey = process.env.ANTHROPIC_API_KEY
   if (!apiKey) return res.status(500).json({ error: 'ANTHROPIC_API_KEY no configurada' })
 
-  // ── MODO ASISTENTE DE TEXTO (resumir / ampliar secciones) ─────────────────
+  // ── MODO REVISIÓN (score + sugerencias + texto mejorado) ──────────────────
+  // Antes corría en una Edge Function de Supabase que fallaba ("non-2xx").
+  // Aquí usa la misma clave y servicio que la generación, que sí funciona.
   const { accion } = req.body || {}
+  if (accion === 'revisar') {
+    const inf = req.body.informe || {}
+    const txt = inf.texto_ia || {}
+    const de  = inf.datos_equipo || {}
+    const els = Array.isArray(de.elementos_izaje) ? de.elementos_izaje : []
+    const hall = Array.isArray(inf.hallazgos) ? inf.hallazgos : []
+    const secciones = Object.keys(NOMBRES_SECCION)
+      .map(k => `- ${k}: ${txt[k] ? String(txt[k]).slice(0, 600) : '(vacío)'}`).join('\n')
+    const elemTxt = els.length
+      ? els.map((e, i) => `  ${i + 1}. ${[e.tipo, e.medida, e.marca, e.modelo].filter(Boolean).join(' ')}${e.sello_wss ? ` sello ${e.sello_wss}` : ''}${e.dim?.desviacion_max_pct != null ? ` dim. máx ${e.dim.desviacion_max_pct}%` : ''} → ${e.resultado || 'sin evaluar'}`).join('\n')
+      : '  (sin elementos)'
+    const prompt = `Eres revisor técnico de calidad de WSS (organismo de inspección acreditado INN OI 376 / OI 377, NCh-ISO 17020:2012).
+Revisa este informe y responde SOLO con JSON válido (sin markdown).
+
+DATOS:
+- Tipo: ${inf.tipo_equipo || '—'} · OT: ${inf.ot_numero || '—'} · Cliente: ${inf.cliente_nombre || '—'}
+- N° acta: ${inf.numero_acta || 'NO INDICADO'} · Fecha inspección: ${inf.fecha_inspeccion || '—'}
+- Inspector: ${inf.inspector_nombre || '—'} · Supervisor: ${inf.supervisor_nombre || '—'}
+- Norma ejecución: ${inf.norma_ejecucion || 'NO INDICADA'}
+- Norma evaluación: ${inf.norma_evaluacion || 'NO INDICADA'}
+- Procedimientos: ${inf.procedimientos || 'NO INDICADOS'}
+- Métodos: ${(inf.end_aplicados || []).join(', ') || '—'} · Resultado: ${inf.resultado || '—'}
+- Elementos:
+${elemTxt}
+- Hallazgos: ${hall.length}
+- Secciones de texto:
+${secciones}
+
+EVALÚA: secciones vacías o genéricas, coherencia entre resultado y elementos rechazados, normas citadas (ediciones válidas, sin textos mal escritos como "RDC 1999" o "EDIC 1999"), falta de N° de acta, conclusión con resultado claro.
+REGLAS: no inventes datos; en texto_mejorado incluye SOLO secciones vacías o pobres, breves (2-3 oraciones), usando solo los datos entregados.
+
+FORMATO:
+{"score": 0-100, "sugerencias": [{"tipo":"campo_faltante|inconsistencia|norma|mejora_texto","campo":"...","mensaje":"..."}], "texto_mejorado": {"seccion":"texto"}}`
+    try {
+      const r = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+        body: JSON.stringify({ model: 'claude-haiku-4-5-20251001', max_tokens: 4096, messages: [{ role: 'user', content: prompt }] }),
+      })
+      const d = await r.json().catch(() => ({}))
+      if (!r.ok) return res.status(502).json({ error: d?.error?.message || `Error IA (${r.status})` })
+      const t = (d.content || []).find(b => b.type === 'text')?.text || ''
+      const m = t.match(/\{[\s\S]*\}/)
+      if (!m) return res.status(502).json({ error: 'La IA no devolvió un análisis válido. Intenta de nuevo.' })
+      let out
+      try { out = JSON.parse(m[0]) } catch { return res.status(502).json({ error: 'La respuesta de la IA llegó incompleta. Intenta de nuevo.' }) }
+      if (typeof out.score !== 'number') out.score = 50
+      if (!Array.isArray(out.sugerencias)) out.sugerencias = []
+      if (!out.texto_mejorado || typeof out.texto_mejorado !== 'object') out.texto_mejorado = {}
+      return res.status(200).json(out)
+    } catch (e) {
+      return res.status(500).json({ error: e.message })
+    }
+  }
+
+  // ── MODO ASISTENTE DE TEXTO (resumir / ampliar secciones) ─────────────────
   if (accion === 'resumir' || accion === 'ampliar') {
     const { texto = '', seccion = '', contexto = {} } = req.body
     const nombreSec = NOMBRES_SECCION[seccion] || seccion.replace(/_/g, ' ')
