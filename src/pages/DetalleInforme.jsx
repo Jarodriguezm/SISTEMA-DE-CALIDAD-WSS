@@ -339,6 +339,13 @@ export default function DetalleInforme() {
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          {(esMio || esSuperv) && !['APROBADO', 'ENVIADO'].includes(informe.estado) && (
+            <button onClick={() => navigate(`/informes/nuevo?desde=${informe.id}`)}
+              title="Abre el formulario con todos los datos guardados para corregirlos y volver a generar el informe. Se mantiene el mismo número."
+              style={{ ...S.btnSec, fontSize: 12, padding: '5px 12px' }}>
+              ✏️ Corregir datos
+            </button>
+          )}
           <span style={{ ...S.badge, background: est.bg, color: est.color }}>{est.label}</span>
           {resBadge && <span style={{ ...S.badge, background: resBadge.bg, color: resBadge.color }}>{resBadge.label}</span>}
           {scoreIA != null && (
