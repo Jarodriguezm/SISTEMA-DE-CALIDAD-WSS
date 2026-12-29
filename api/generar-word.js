@@ -5,7 +5,7 @@
 import { createClient } from '@supabase/supabase-js'
 import {
   Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell,
-  ImageRun, AlignmentType, BorderStyle, WidthType, ShadingType, VerticalAlign,
+  ImageRun, AlignmentType, BorderStyle, WidthType, ShadingType, VerticalAlign, TableLayoutType,
 } from 'docx'
 
 export const config = { maxDuration: 60 }
@@ -101,8 +101,8 @@ function subtitulo(texto) {
 
 function parrafo(texto, opts = {}) {
   return new Paragraph({
-    spacing:   { before: 60, after: 60 },
-    alignment: opts.center ? AlignmentType.CENTER : AlignmentType.LEFT,
+    spacing:   { before: 60, after: 60, line: 276 },
+    alignment: opts.center ? AlignmentType.CENTER : opts.left ? AlignmentType.LEFT : AlignmentType.JUSTIFIED,
     children:  [new TextRun({
       text:  String(texto ?? ''),
       size:  opts.size || 20,
@@ -116,6 +116,55 @@ function parrafo(texto, opts = {}) {
 
 function espaciador(pts = 100) {
   return new Paragraph({ spacing: { before: pts }, children: [] })
+}
+
+// ── Elementos de izaje: sello y descripción completa ─────────────────────────
+// Sello WSS = el que se coloca en esta inspección. El sello anterior queda
+// solo como referencia dentro de la descripción.
+const sinInfo = v => { const s = String(v ?? '').trim(); return !s || /^s\/?i$/i.test(s) || s === '—' }
+function selloElemento(el) {
+  return !sinInfo(el.sello_wss) ? String(el.sello_wss).trim() : 'S/I'
+}
+const mm = v => {
+  const n = parseFloat(String(v ?? '').replace(',', '.'))
+  return Number.isFinite(n) && n > 0 ? n.toLocaleString('es-CL', { maximumFractionDigits: 1 }) : null
+}
+const DIM_LBL = { pin: 'Ø pasador', cuerpo: 'Ø cuerpo', abertura: 'abertura', largo: 'largo interior' }
+const METODO_TXT = {
+  IV: 'inspección visual', LP: 'líquidos penetrantes', PM: 'partículas magnéticas', CD: 'control dimensional',
+  UT_E: 'medición de espesores', UT_F: 'ultrasonido', UTPA: 'phased array', TERMO: 'termografía',
+  HIDRO: 'prueba hidrostática', CARGA: 'prueba de carga',
+}
+function descripcionElemento(el, metodos = []) {
+  const ident = [el.medida, el.marca, el.modelo].filter(v => !sinInfo(v)).join(' ')
+  const datos = [
+    ident,
+    !sinInfo(el.capacidad) ? `capacidad ${el.capacidad}` : '',
+    !sinInfo(el.largo)     ? `largo ${el.largo}`         : '',
+    !sinInfo(el.ancho)     ? `ancho ${el.ancho}`         : '',
+    !sinInfo(el.n_serie)   ? `N° serie ${el.n_serie}`    : '',
+    !sinInfo(el.n_sello)   ? `sello anterior ${el.n_sello}` : '',
+  ].filter(Boolean).join(', ')
+  // Resumida: identificación + ensayos. Las medidas van en la tabla dimensional.
+  const partes = []
+  if (!sinInfo(el.descripcion)) partes.push(String(el.descripcion).trim())
+  if (datos) partes.push(datos.charAt(0).toUpperCase() + datos.slice(1))
+  const ens = (metodos || []).filter(m => METODO_TXT[m]).map(m => m.replace('_', '-'))
+  if (ens.length) partes.push(`Ensayos: ${ens.join(', ')}`)
+  return partes.join('. ')
+}
+
+// Tabla de control dimensional (solo elementos con mediciones)
+function tieneDimensional(el) {
+  return !!(el.dim?.med && Object.keys(DIM_LBL).some(k => mm(el.dim.med[k])))
+}
+function celdaMedida(el, k) {
+  const m = mm(el.dim?.med?.[k]); if (!m) return '—'
+  const r = mm(el.dim?.ref_usada?.[k])
+  return r ? `${m} / ${r}` : m
+}
+function fuenteRefCorta(d) {
+  return d?.fuente_ref === 'catalogo' ? 'Catálogo' : d?.fuente_ref === 'historial' ? '1ª medición' : 'Manual'
 }
 
 async function fetchImg(url) {
@@ -163,6 +212,7 @@ export default async function handler(req, res) {
   const elementos   = datos.elementos_izaje || []
   const equiposIzaje= datos.equipos_izaje_adicionales || []
   const endApl      = inf.end_aplicados || []
+  const endCodigos  = endApl.map(e => String(e || '').toUpperCase().split(' ')[0])
   const equiposMed  = datos.equipo_medicion || []
   const fotosUrls   = (datos.fotos_inspeccion || []).filter(Boolean).slice(0, 8)
 
@@ -268,7 +318,7 @@ export default async function handler(req, res) {
   })
 
   children.push(new Table({
-    width:        { size: 9600, type: WidthType.DXA },
+    width:        { size: 9600, type: WidthType.DXA }, layout: TableLayoutType.FIXED,
     columnWidths: [2800, 4800, 2000],
     rows:         [new TableRow({ children: [celdaWSS, celdaTitulo, celdaINN] })],
   }))
@@ -277,7 +327,7 @@ export default async function handler(req, res) {
 
   // ═══ TABLA DATOS CLIENTE / OT ═════════════════════════════════════════════
   children.push(new Table({
-    width:        { size: 9600, type: WidthType.DXA },
+    width:        { size: 9600, type: WidthType.DXA }, layout: TableLayoutType.FIXED,
     columnWidths: [1600, 3200, 1600, 3200],
     rows: [
       infoRow('Solicitante',         inf.cliente_nombre || '—',  'Orden de Trabajo (OT)', inf.ot_numero || '—'),
@@ -307,7 +357,7 @@ export default async function handler(req, res) {
   // ═══ 1. ALCANCES GENERALES ════════════════════════════════════════════════
   children.push(seccion('1', 'Alcances Generales'))
   children.push(new Table({
-    width:        { size: 9600, type: WidthType.DXA },
+    width:        { size: 9600, type: WidthType.DXA }, layout: TableLayoutType.FIXED,
     columnWidths: [2800, 6800],
     rows: [
       new TableRow({ children: [cel('Inspector(es)',            { bold: true, bg: GRIS_CLARO, size: 18 }), cel(inspectoresStr,                         { size: 18 })] }),
@@ -322,6 +372,8 @@ export default async function handler(req, res) {
   }))
 
   // ═══ 2. ANTECEDENTES DEL EQUIPO DE INSPECCIÓN ════════════════════════════
+  // Solo código WSS y nombre: marca, serie y calibración están en el registro
+  // del equipo bajo ese código (no se repiten en cada informe).
   // (muestra los equipos/instrumentos utilizados por el inspector, con código WSS)
   children.push(seccion('2', 'Antecedentes del Equipo de Inspección'))
 
@@ -335,25 +387,19 @@ export default async function handler(req, res) {
     const hdrEq = new TableRow({
       tableHeader: true,
       children: [
-        cel('Cód. WSS',         { bold: true, bg: WSS_AZUL, color: BLANCO, size: 18, center: true }),
+        cel('Cód. WSS',             { bold: true, bg: WSS_AZUL, color: BLANCO, size: 18, center: true }),
         cel('Equipo / Instrumento', { bold: true, bg: WSS_AZUL, color: BLANCO, size: 18 }),
-        cel('Marca / Modelo',   { bold: true, bg: WSS_AZUL, color: BLANCO, size: 18 }),
-        cel('N° Serie',         { bold: true, bg: WSS_AZUL, color: BLANCO, size: 18, center: true }),
-        cel('Cert. Calibración',{ bold: true, bg: WSS_AZUL, color: BLANCO, size: 18 }),
       ],
     })
     const rowsEq = equiposMed.map(em => new TableRow({
       children: [
         cel(em.codigo_wss         || '—', { center: true, size: 18 }),
         cel(em.equipo_instrumento || '—', { size: 18 }),
-        cel([em.marca, em.modelo].filter(Boolean).join(' ') || '—', { size: 18 }),
-        cel(em.numero_serie       || '—', { center: true, size: 18 }),
-        cel(em.cert_calibracion   || '—', { size: 18 }),
       ],
     }))
     children.push(new Table({
-      width:        { size: 9600, type: WidthType.DXA },
-      columnWidths: [1200, 2600, 2400, 1600, 1800],
+      width:        { size: 9600, type: WidthType.DXA }, layout: TableLayoutType.FIXED,
+      columnWidths: [2600, 7000],
       rows:         [hdrEq, ...rowsEq],
     }))
   } else {
@@ -368,7 +414,7 @@ export default async function handler(req, res) {
       children: [
         cel('N°',          { bold: true, bg: WSS_AZUL, color: BLANCO, center: true, size: 18 }),
         cel('Tipo',        { bold: true, bg: WSS_AZUL, color: BLANCO, size: 18 }),
-        cel('N° Sello',    { bold: true, bg: WSS_AZUL, color: BLANCO, center: true, size: 18 }),
+        cel('Sello WSS',   { bold: true, bg: WSS_AZUL, color: BLANCO, center: true, size: 18 }),
         cel('Descripción', { bold: true, bg: WSS_AZUL, color: BLANCO, size: 18 }),
         cel('Resultado',   { bold: true, bg: WSS_AZUL, color: BLANCO, center: true, size: 18 }),
       ],
@@ -377,26 +423,58 @@ export default async function handler(req, res) {
       const cumple = el.resultado === 'CUMPLE'
       return new TableRow({
         children: [
-          cel(String(i + 1),                          { center: true, size: 18 }),
-          cel(el.tipo        || '—',                  { size: 18 }),
-          cel(el.n_sello     || 'S/I',                { center: true, size: 18 }),
-          cel(el.descripcion || '—',                  { size: 18 }),
-          cel(cumple ? 'CUMPLE' : 'NO CUMPLE',       { bold: true, center: true, size: 18, color: cumple ? VERDE : ROJO }),
+          cel(String(i + 1),                                 { center: true, size: 18 }),
+          cel(el.tipo || '—',                                { size: 18 }),
+          cel(selloElemento(el),                             { center: true, size: 18 }),
+          cel(descripcionElemento(el, endCodigos) || '—',    { size: 17 }),
+          cel(cumple ? 'CUMPLE' : 'NO CUMPLE',              { bold: true, center: true, size: 18, color: cumple ? VERDE : ROJO }),
         ],
       })
     })
     children.push(new Table({
-      width:        { size: 9600, type: WidthType.DXA },
-      columnWidths: [500, 2200, 1300, 3400, 2200],
+      width:        { size: 9600, type: WidthType.DXA }, layout: TableLayoutType.FIXED,
+      columnWidths: [450, 1350, 1100, 5300, 1400],
       rows:         [hdrEl, ...rowsEl],
     }))
+
+    // ── 3.1 Control dimensional ──────────────────────────────────────────────
+    const conDim = elementos.map((el, i) => ({ el, n: i + 1 })).filter(x => tieneDimensional(x.el))
+    if (conDim.length > 0) {
+      children.push(espaciador(100))
+      children.push(subtitulo('3.1 Control dimensional (medido / referencia, mm) · Tolerancia ±10% ASME B30.26'))
+      const H = t => cel(t, { bold: true, bg: WSS_AZUL, color: BLANCO, center: true, size: 16 })
+      const hdrDim = new TableRow({ tableHeader: true, children: [
+        H('N°'), H('Sello WSS'), H('Ø Pasador'), H('Ø Cuerpo'), H('Abertura'), H('Largo int.'), H('Ref.'), H('Desv. máx.'), H('Result.'),
+      ] })
+      const rowsDim = conDim.map(({ el, n }) => {
+        const d = el.dim, fuera = !!d.excede
+        const max = d.desviacion_max_pct != null ? `${String(d.desviacion_max_pct).replace('.', ',')}%` : '—'
+        return new TableRow({ children: [
+          cel(String(n),             { center: true, size: 16 }),
+          cel(selloElemento(el),     { center: true, size: 16 }),
+          cel(celdaMedida(el, 'pin'),      { center: true, size: 16 }),
+          cel(celdaMedida(el, 'cuerpo'),   { center: true, size: 16 }),
+          cel(celdaMedida(el, 'abertura'), { center: true, size: 16 }),
+          cel(celdaMedida(el, 'largo'),    { center: true, size: 16 }),
+          cel(fuenteRefCorta(d),     { center: true, size: 16 }),
+          cel(max,                   { center: true, bold: true, size: 16, color: fuera ? ROJO : VERDE }),
+          cel(fuera ? 'NO CUMPLE' : 'CUMPLE', { center: true, bold: true, size: 16, color: fuera ? ROJO : VERDE }),
+        ] })
+      })
+      children.push(new Table({
+        width:        { size: 9600, type: WidthType.DXA }, layout: TableLayoutType.FIXED,
+        columnWidths: [450, 1050, 1250, 1250, 1250, 1250, 1000, 1000, 1100],
+        rows:         [hdrDim, ...rowsDim],
+      }))
+      children.push(parrafo('Valores en mm: medido / referencia. Referencia: catálogo del fabricante, primera medición registrada del elemento o medida ingresada con su fuente.', { italic: true, size: 16 }))
+    }
 
     const rechazados = elementos.filter(e => e.resultado !== 'CUMPLE' && e.observacion)
     if (rechazados.length > 0) {
       children.push(espaciador(80))
       children.push(subtitulo('Observaciones de elementos no conformes:'))
       rechazados.forEach(el => children.push(
-        parrafo(`• ${el.tipo}${el.n_sello ? ` (Sello: ${el.n_sello})` : ''}: ${el.observacion}`, { color: '991B1B' })
+        parrafo(`• ${el.tipo} (Sello WSS: ${selloElemento(el)}): ${el.observacion}`, { color: '991B1B' })
       ))
     }
   } else {
@@ -483,7 +561,7 @@ export default async function handler(req, res) {
       if (celdas.length === 1) {
         celdas.push(new TableCell({ width: { size: 4800, type: WidthType.DXA }, shading: blancoBg(), borders: sinBordes(), children: [new Paragraph({ children: [] })] }))
       }
-      children.push(new Table({ width: { size: 9600, type: WidthType.DXA }, columnWidths: [4800, 4800], rows: [new TableRow({ children: celdas })] }))
+      children.push(new Table({ width: { size: 9600, type: WidthType.DXA }, layout: TableLayoutType.FIXED, columnWidths: [4800, 4800], rows: [new TableRow({ children: celdas })] }))
       children.push(espaciador(80))
     }
   }
@@ -517,7 +595,7 @@ export default async function handler(req, res) {
   })
 
   children.push(new Table({
-    width:        { size: 9600, type: WidthType.DXA },
+    width:        { size: 9600, type: WidthType.DXA }, layout: TableLayoutType.FIXED,
     columnWidths: Array(totalFirmas).fill(anchoCelda),
     rows:         [new TableRow({ children: [...firmasInsp, firmaSup] })],
   }))
@@ -545,7 +623,10 @@ export default async function handler(req, res) {
       properties: {
         page: {
           size:   { width: 12240, height: 15840 },
-          margin: { top: 720, right: 720, bottom: 720, left: 720 },
+          // Carta 21,59 cm. Márgenes laterales de 2,33 cm → ancho útil 9600 twips
+          // (16,9 cm), exactamente el ancho de todas las tablas: texto y tablas
+          // quedan alineados a ambos bordes. Arriba/abajo 1,9 cm.
+          margin: { top: 1080, right: 1320, bottom: 1080, left: 1320 },
         },
       },
       children,
