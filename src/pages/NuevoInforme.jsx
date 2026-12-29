@@ -1088,6 +1088,87 @@ export default function NuevoInforme() {
     setBorradorData(null)
   }
 
+  // ── Reabrir un informe ya guardado (?desde=<id>) ─────────────────────────
+  // Carga todo lo guardado en la base para corregirlo y volver a generarlo.
+  // Solo informes no aprobados ni enviados: al guardar se ACTUALIZA el mismo
+  // registro (mismo número de informe), no se crea uno nuevo.
+  // ── Número oficial DII: reservados libres de la OT ───────────────────────
+  const [reservadosOT, setReservadosOT]   = useState([])
+  const [numeroElegido, setNumeroElegido] = useState('')   // '' = siguiente correlativo
+  useEffect(() => {
+    const ot = otCargada?.ot_numero
+    if (!ot) { setReservadosOT([]); return }
+    supabase.from('numeros_informe').select('id,codigo_informe,area,producto,estado,informe_id')
+      .eq('ot_numero', ot).eq('estado', 'Reservado').is('informe_id', null)
+      .order('numero_correlativo')
+      .then(({ data, error }) => { if (!error) setReservadosOT(data || []) })
+  }, [otCargada?.ot_numero])
+
+  async function asignarNumeroDII(informeId, numeroId) {
+    const { data, error } = await supabase.rpc('fn_informe_asignar_numero', {
+      p_informe_id: String(informeId), p_numero_id: numeroId || null,
+    })
+    if (error) throw new Error(`El informe se guardó, pero no se le pudo asignar número DII: ${error.message}`)
+    return data
+  }
+
+  const desdeId = searchParams.get('desde')
+  const [editandoInforme, setEditandoInforme] = useState(null)   // { id, numero, estado }
+  const [errorEdicion, setErrorEdicion]       = useState('')
+  useEffect(() => {
+    if (!desdeId) return
+    let vivo = true
+    ;(async () => {
+      const { data: inf, error } = await supabase.from('informes').select('*').eq('id', desdeId).maybeSingle()
+      if (!vivo) return
+      if (error || !inf) { setErrorEdicion(error?.message || 'No se encontró el informe'); return }
+      if (['APROBADO', 'ENVIADO'].includes(inf.estado)) {
+        setErrorEdicion(`El informe está ${inf.estado.toLowerCase()}: ya no se edita. Si hay que corregirlo, se emite una revisión.`)
+        return
+      }
+      const de = inf.datos_equipo || {}
+      const {
+        equipos_izaje_adicionales, elementos_izaje, fotos_inspeccion, equipo_medicion,
+        inspectores_ot, tanques: tk, lineas: ln, croquis, ...restoEquipo
+      } = de
+      const partirTxt = s => String(s || '').split(/\s*,\s*/).map(x => x.trim()).filter(Boolean)
+      setTipo(inf.tipo_equipo || '')
+      setOtInput(inf.ot_numero || '')
+      setGeneral({
+        ot_numero:         inf.ot_numero || '',
+        cliente_nombre:    inf.cliente_nombre || '',
+        lugar:             inf.lugar || '',
+        fecha_inspeccion:  inf.fecha_inspeccion ? String(inf.fecha_inspeccion).slice(0, 10) : '',
+        supervisor_nombre: inf.supervisor_nombre || '',
+      })
+      setNormas({
+        norma_ejecucion:  Array.isArray(inf.norma_ejecucion_arr) && inf.norma_ejecucion_arr.length ? inf.norma_ejecucion_arr : partirTxt(inf.norma_ejecucion),
+        norma_evaluacion: partirTxt(inf.norma_evaluacion),
+        procedimientos:   partirTxt(inf.procedimientos),
+      })
+      setEquipo(restoEquipo)
+      setEquiposIzaje(equipos_izaje_adicionales?.length ? equipos_izaje_adicionales : [{}])
+      setElementosIzaje(elementos_izaje || [])
+      setFotosInspeccion(fotos_inspeccion || [])
+      setEquiposMedicion(equipo_medicion || [])
+      setInspectoresOT(inspectores_ot || [])
+      if (tk?.length) setTanques(tk)
+      if (ln?.length) setLineas(ln)
+      if (croquis) setDatosVisuales(croquis)
+      setEnd(inf.end_aplicados || [])
+      setMediciones(inf.mediciones || [])
+      setHallazgos(inf.hallazgos || [])
+      setResultado(inf.resultado || '')
+      if (inf.texto_ia) setTextoIA(inf.texto_ia)
+      const { data: otData } = await supabase.from('ots').select('*').eq('ot_numero', inf.ot_numero).maybeSingle()
+      setOtCargada(otData || { ot_numero: inf.ot_numero, cliente: inf.cliente_nombre, direccion_faena: inf.lugar, supervisor: inf.supervisor_nombre })
+      setEditandoInforme({ id: inf.id, numero: inf.codigo_informe || inf.numero || inf.id, estado: inf.estado })
+      setBorradorDisponible(false)
+    })()
+    return () => { vivo = false }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [desdeId])
+
   // Detectar borrador guardado al montar
   useEffect(() => {
     try {
@@ -1406,6 +1487,25 @@ export default function NuevoInforme() {
   function addElementoIzaje() {
     setElementosIzaje(prev => [...prev, { tipo:'', n_sello:'', descripcion:'', resultado:'', observacion:'' }])
   }
+  // Repite el último elemento: mismos datos de identificación, sellos +1,
+  // sin resultado ni mediciones (cada grillete se mide por separado).
+  function duplicarUltimoIzaje() {
+    setElementosIzaje(prev => {
+      const ult = prev[prev.length - 1]
+      if (!ult) return [...prev, { tipo:'', n_sello:'', descripcion:'', resultado:'', observacion:'' }]
+      const mas1 = v => { const s = String(v ?? '').trim(); return /^\d+$/.test(s) ? String(Number(s) + 1).padStart(s.length, '0') : s }
+      const { resultado: _r, observacion: _o, dim, n_serie: _ns, ...base } = ult
+      return [...prev, {
+        ...base,
+        n_sello:   mas1(ult.n_sello),
+        sello_wss: mas1(ult.sello_wss),
+        n_serie:   '',
+        resultado: '', observacion: '',
+        // conserva la selección de catálogo (marca/modelo/tamaño), no las medidas
+        dim: dim ? { marca: dim.marca, modelo: dim.modelo, catalogo_id: dim.catalogo_id } : undefined,
+      }]
+    })
+  }
   function updateElementoIzaje(i, field, val) {
     setElementosIzaje(prev => prev.map((el, j) => j === i ? { ...el, [field]: val } : el))
   }
@@ -1477,6 +1577,8 @@ export default function NuevoInforme() {
           inspector_nombre:  usuario?.nombre || usuario?.email,
           supervisor_nombre: general.supervisor_nombre,
           datos_equipo:      equipo,
+          elementos_izaje:   tipo === 'IZAJE' ? elementosIzaje : [],
+          equipos_medicion:  equiposMedicion,
           end_aplicados:     endAplicados,
           mediciones,
           hallazgos,
@@ -1587,6 +1689,23 @@ export default function NuevoInforme() {
 
     // ── Con conexión → subir directo a Supabase ───────────────────────────
 
+    // Informe reabierto: se actualiza el MISMO registro (mismo número)
+    if (editandoInforme?.id) {
+      const { data: upd, error: eUpd } = await supabase.from('informes')
+        .update({ ...payload, updated_at: new Date().toISOString() })
+        .eq('id', editandoInforme.id).select('id')
+      setGuardando(false)
+      if (eUpd) { setErrorGuardar(eUpd.message); return }
+      if (!upd?.length) { setErrorGuardar('No se guardaron los cambios: no tienes permiso para modificar este informe (o ya fue aprobado).'); return }
+      if (estado !== 'BORRADOR') {
+        try { await asignarNumeroDII(editandoInforme.id, numeroElegido) } catch (e) { alert(e.message) }
+      }
+      if (tipo === 'IZAJE' && estado !== 'BORRADOR') await registrarMedicionesGrilletes(editandoInforme.id, elementosIzaje, general)
+      try { localStorage.removeItem('wss_borrador_informe') } catch {}
+      navigate(`/informes/${editandoInforme.id}`)
+      return
+    }
+
     // Para IZAJE: si hay elementos de ambos tipos → generar 2 informes separados
     if (tipo === 'IZAJE') {
       const cumpleItems   = elementosIzaje.filter(e => e.resultado === 'CUMPLE')
@@ -1603,11 +1722,16 @@ export default function NuevoInforme() {
         setGuardando(false)
         const err = r1.error || r2.error
         if (err) { setErrorGuardar(err.message); return }
+        let n1 = r1.data.id, n2 = r2.data.id
         if (estado !== 'BORRADOR') {
+          try {
+            n1 = await asignarNumeroDII(r1.data.id, numeroElegido)
+            n2 = await asignarNumeroDII(r2.data.id, null)
+          } catch (e) { alert(e.message) }
           await registrarMedicionesGrilletes(r1.data.id, cumpleItems, general)
           await registrarMedicionesGrilletes(r2.data.id, noCumpleItems, general)
         }
-        alert(`Se generaron 2 informes IZAJE:\n✅ Aceptados → ID ${r1.data.id}\n❌ Rechazados → ID ${r2.data.id}`)
+        alert(`Se generaron 2 informes IZAJE:\n✅ Aceptados → ${n1}\n❌ Rechazados → ${n2}`)
         try { localStorage.removeItem('wss_borrador_informe') } catch {}
         navigate(`/informes/${r1.data.id}`)
         return
@@ -1627,6 +1751,9 @@ export default function NuevoInforme() {
         setErrorGuardar(error.message)
       }
       return
+    }
+    if (estado !== 'BORRADOR') {
+      try { await asignarNumeroDII(data.id, numeroElegido) } catch (e) { alert(e.message) }
     }
     if (tipo === 'IZAJE' && estado !== 'BORRADOR') {
       await registrarMedicionesGrilletes(data.id, elementosIzaje, general)
@@ -1667,6 +1794,19 @@ export default function NuevoInforme() {
           )}
         </div>
       </div>
+
+      {/* Editando un informe ya guardado */}
+      {editandoInforme && (
+        <div style={{ background:'#EFF6FF', border:'1px solid #93C5FD', borderRadius:10, padding:'10px 16px', marginBottom:14, fontSize:13, color:'#1E3A8A' }}>
+          ✏️ Estás corrigiendo el informe guardado <b>{editandoInforme.numero}</b> (estado {String(editandoInforme.estado || '').toLowerCase().replace('_', ' ')}).
+          Al guardar se actualiza ese mismo informe: no se crea uno nuevo ni cambia su número.
+        </div>
+      )}
+      {errorEdicion && (
+        <div style={{ background:'#FEF2F2', border:'1px solid #FCA5A5', borderRadius:10, padding:'10px 16px', marginBottom:14, fontSize:13, color:'#991B1B' }}>
+          ⚠ {errorEdicion}
+        </div>
+      )}
 
       {/* Banner borrador guardado */}
       {borradorDisponible && (
@@ -2077,6 +2217,15 @@ export default function NuevoInforme() {
                       ))}
                     </div>
                   )}
+
+                  {/* Agregar al final de la lista: no hay que subir a buscar el botón */}
+                  <div style={{ display:'flex', gap:8, flexWrap:'wrap', marginTop:10 }}>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={addElementoIzaje}>+ Agregar elemento</button>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={duplicarUltimoIzaje}
+                      title="Copia tipo, medida, marca, modelo y capacidad del último elemento. Los sellos suben en 1. Las mediciones y el resultado quedan en blanco.">
+                      ⧉ Repetir el último (sellos +1)
+                    </button>
+                  </div>
 
                   {/* Resumen */}
                   <div style={{ marginTop:12, display:'flex', gap:16, fontSize:12 }}>
@@ -3481,6 +3630,19 @@ export default function NuevoInforme() {
             <button className="btn btn-secondary" onClick={() => navigate('/informes')} disabled={guardando}>
               Cancelar
             </button>
+            {otCargada && !String(editandoInforme?.numero || '').startsWith('DII-') && (
+              <label style={{ display:'flex', alignItems:'center', gap:6, fontSize:12, color:'#1E3A5F', alignSelf:'center' }}
+                title="El número oficial DII se asigna al enviar a revisión. Los borradores no consumen número.">
+                N° informe:
+                <select className="input" value={numeroElegido} onChange={e => setNumeroElegido(e.target.value)}
+                  style={{ fontSize:12, padding:'4px 6px', width:'auto' }}>
+                  <option value="">Siguiente correlativo DII</option>
+                  {reservadosOT.map(r => (
+                    <option key={r.id} value={r.id}>{r.codigo_informe} · reservado {r.area || ''}{r.producto ? ` · ${String(r.producto).slice(0, 30)}` : ''}</option>
+                  ))}
+                </select>
+              </label>
+            )}
             {ultimoGuardado && (
               <span style={{ fontSize: 12, alignSelf: 'center', color: ultimoGuardado === 'error' ? '#B91C1C' : '#16A34A' }}
                 title="Se guarda solo en este equipo, 1 segundo después de cada cambio">
