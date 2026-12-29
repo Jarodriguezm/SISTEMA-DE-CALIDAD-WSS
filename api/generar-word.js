@@ -247,6 +247,23 @@ export default async function handler(req, res) {
     : [inf.inspector_nombre || '—']
   const inspectoresStr = listaInsp.join(' / ')
 
+  // Cargo y certificación reales de cada firmante (ficha de usuario).
+  // Antes estaban escritos fijos ("Jefe División…", "Inspector END") y
+  // salían mal para quien tuviera otro cargo.
+  let perfiles = []
+  try {
+    const { data: us } = await supabase.from('usuarios').select('*')
+    perfiles = us || []
+  } catch { perfiles = [] }
+  const normNom = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim()
+  const perfilDe = nombre => {
+    const n = normNom(nombre); if (!n) return null
+    return perfiles.find(u => normNom(u.nombre_completo || [u.nombre, u.apellido].filter(Boolean).join(' ')) === n) || null
+  }
+  const certificacionesStr = listaInsp
+    .map(n => { const c = perfilDe(n)?.certificacion; return c ? `${n}: ${c}` : null })
+    .filter(Boolean).join(' / ')
+
   // Tipo documento según resultado
   const esRechazado     = ['RECHAZADO', 'NO CONFORME', 'NO_CONFORME'].includes((inf.resultado || '').toUpperCase())
   const tituloPrincipal = esRechazado ? 'INFORME DE INSPECCIÓN' : 'CERTIFICADO DE EVALUACIÓN'
@@ -361,7 +378,7 @@ export default async function handler(req, res) {
     columnWidths: [2800, 6800],
     rows: [
       new TableRow({ children: [cel('Inspector(es)',            { bold: true, bg: GRIS_CLARO, size: 18 }), cel(inspectoresStr,                         { size: 18 })] }),
-      new TableRow({ children: [cel('Certificación SNT TC-1A', { bold: true, bg: GRIS_CLARO, size: 18 }), cel('Nivel II / Nivel III según corresponda', { size: 18 })] }),
+      new TableRow({ children: [cel('Certificación SNT TC-1A', { bold: true, bg: GRIS_CLARO, size: 18 }), cel(certificacionesStr || 'Según registro de calificación del personal', { size: 18 })] }),
       new TableRow({ children: [cel('Fecha ejecución',         { bold: true, bg: GRIS_CLARO, size: 18 }), cel(fechaInsp,                               { size: 18 })] }),
       new TableRow({ children: [cel('Descripción de muestra',  { bold: true, bg: GRIS_CLARO, size: 18 }), cel(muestraLabel,                            { size: 18 })] }),
       new TableRow({ children: [cel('Norma(s) Ejecución',      { bold: true, bg: GRIS_CLARO, size: 18 }), cel(inf.norma_ejecucion  || '—',             { size: 18 })] }),
@@ -571,28 +588,24 @@ export default async function handler(req, res) {
   const totalFirmas = listaInsp.length + 1
   const anchoCelda  = Math.floor(9600 / totalFirmas)
 
-  const firmasInsp = listaInsp.map(nombre => new TableCell({
-    width:   { size: anchoCelda, type: WidthType.DXA },
-    borders: { top: borde('475569'), bottom: sinBorde(), left: sinBorde(), right: sinBorde() },
-    margins: { top: 80, left: 200, right: 200 },
-    children: [
-      parrafo(nombre || '___________________________', { bold: true }),
-      parrafo('Inspector END',                         { color: WSS_GRIS, size: 18 }),
-      parrafo('División Inspección Industrial',        { color: WSS_GRIS, size: 18 }),
-      parrafo('World Survey Services S.A.',            { color: WSS_GRIS, size: 16 }),
-    ],
-  }))
-
-  const firmaSup = new TableCell({
-    width:   { size: anchoCelda, type: WidthType.DXA },
-    borders: { top: borde('475569'), bottom: sinBorde(), left: sinBorde(), right: sinBorde() },
-    margins: { top: 80, left: 200, right: 200 },
-    children: [
-      parrafo(inf.supervisor_nombre || '___________________________', { bold: true }),
-      parrafo('Jefe División Inspección Industrial',                   { color: WSS_GRIS, size: 18 }),
-      parrafo('World Survey Services S.A.',                            { color: WSS_GRIS, size: 16 }),
-    ],
-  })
+  // Cada firma: nombre · cargo · certificación (si tiene) · empresa
+  const bloqueFirma = (nombre, rolFirma, cargoPorDefecto) => {
+    const p = perfilDe(nombre)
+    return new TableCell({
+      width:   { size: anchoCelda, type: WidthType.DXA },
+      borders: { top: borde('475569'), bottom: sinBorde(), left: sinBorde(), right: sinBorde() },
+      margins: { top: 80, left: 200, right: 200 },
+      children: [
+        parrafo(rolFirma,                                 { color: WSS_GRIS, size: 14, left: true }),
+        parrafo(nombre || '___________________________', { bold: true, left: true }),
+        parrafo(p?.cargo || cargoPorDefecto,              { color: WSS_GRIS, size: 18, left: true }),
+        ...(p?.certificacion ? [parrafo(p.certificacion,  { color: WSS_GRIS, size: 16, left: true })] : []),
+        parrafo('World Survey Services S.A.',             { color: WSS_GRIS, size: 16, left: true }),
+      ],
+    })
+  }
+  const firmasInsp = listaInsp.map(nombre => bloqueFirma(nombre, 'INSPECCIONÓ', 'Inspector'))
+  const firmaSup   = bloqueFirma(inf.supervisor_nombre, 'REVISÓ', 'Supervisor')
 
   children.push(new Table({
     width:        { size: 9600, type: WidthType.DXA }, layout: TableLayoutType.FIXED,
