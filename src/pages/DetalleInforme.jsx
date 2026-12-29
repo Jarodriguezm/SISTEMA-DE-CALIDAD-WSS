@@ -129,7 +129,14 @@ export default function DetalleInforme() {
     if (!emailDest) { setMsgMail('❌ Ingresa el correo del supervisor'); return }
     setEnviandoMail(true); setMsgMail('')
     const appUrl = `https://sistema-de-calidad-wss.vercel.app/informes/${id}`
-    const codigo = informe.codigo_informe || informe.numero || id
+    // Al pasar a revisión el informe toma su número oficial DII (si aún no lo tiene)
+    let codigo = informe.codigo_informe || informe.numero || id
+    if (!String(codigo).startsWith('DII-')) {
+      const { data: nro, error: eNro } = await supabase.rpc('fn_informe_asignar_numero', { p_informe_id: String(id), p_numero_id: null })
+      if (eNro) { setMsgMail('❌ No se pudo asignar el número DII: ' + eNro.message); setEnviandoMail(false); return }
+      codigo = nro
+      setInforme(prev => ({ ...prev, codigo_informe: nro, numero: nro }))
+    }
     const { data, error: e } = await supabase.functions.invoke('enviar-email', {
       body: {
         to: emailDest,
