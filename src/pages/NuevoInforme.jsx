@@ -1,4 +1,5 @@
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useRef, useEffect, useCallback, Fragment } from 'react'
+import DimensionalGrillete, { registrarMedicionesGrilletes, DIMENSIONES as DIM_GRILLETE } from '../components/modules/DimensionalGrillete'
 
 // Fix mobile keyboard dismiss: textarea con estado local, solo sincroniza al perder foco
 const LABEL_SECCION_IA = {
@@ -147,7 +148,8 @@ const METODOS_END = [
   { id: 'IV',    label: 'Inspección Visual (IV)' },
   { id: 'LP',    label: 'Líquidos Penetrantes (LP)' },
   { id: 'PM',    label: 'Partículas Magnéticas (PM)' },
-  { id: 'UT_E',  label: 'UT Espesores (UT-E)' },
+  { id: 'CD',    label: 'Control Dimensional (CD)' },
+  { id: 'UT_E', label: 'UT Espesores (UT-E)' },
   { id: 'UT_F',  label: 'UT Detección de Fallas (UT-F)' },
   { id: 'UTPA',  label: 'Ultrasonido Phased Array (UTPA)' },
   { id: 'TERMO', label: 'Termografía (IRT)' },
@@ -979,6 +981,7 @@ export default function NuevoInforme() {
   const [datosVisuales, setDatosVisuales] = useState({})
 
   // ── Borrador automático ──────────────────────────────────────────────────
+  const [ultimoGuardado, setUltimoGuardado]         = useState(null)   // Date | 'error'
   const [borradorDisponible, setBorradorDisponible] = useState(false)
   const [borradorData, setBorradorData]             = useState(null)
 
@@ -1165,9 +1168,10 @@ export default function NuevoInforme() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [elementosIzaje, tipo])
 
-  // Auto-guardar borrador cada 2 segundos cuando hay cambios
+  // Auto-guardar borrador 1 segundo después de cada cambio
   useEffect(() => {
     const timer = setTimeout(() => {
+      if (!tipo && !otInput) return
       try {
         const lineasSafe = lineas.map(l => ({
           ...l,
@@ -1180,8 +1184,9 @@ export default function NuevoInforme() {
           datosVisuales, inspectoresOT,
           otCargada, asignacion,
         }))
-      } catch {}
-    }, 2000)
+        setUltimoGuardado(new Date())
+      } catch (e) { setUltimoGuardado('error') }
+    }, 1000)
     return () => clearTimeout(timer)
   }, [otInput, tipo, general, normas, equipo, endAplicados, mediciones,
       hallazgos, resultado, textoIA, elementosIzaje, equiposIzaje,
@@ -1241,18 +1246,64 @@ export default function NuevoInforme() {
 
       setAsignacion(asigData || null)
 
-      // Intentar obtener normas desde acta de terreno como respaldo
+      // Acta de terreno vigente más reciente (respaldo de normas y fuente de
+      // los equipos realmente usados). Antes pedía la columna "procedimientos",
+      // que no existe en el acta (es procedimientos_wss): la consulta fallaba
+      // sin avisar y el informe nunca tomaba nada del acta.
       let actaNormas = null
       try {
-        const { data: actaData } = await supabase
+        const { data: actaData, error: eActa } = await supabase
           .from('actas_terreno')
-          .select('norma_ejecucion,norma_evaluacion,procedimientos')
+          .select('*')
           .eq('ot_numero', n)
+          .or('estado.is.null,estado.neq.Anulada')
           .order('created_at', { ascending: false })
           .limit(1)
           .maybeSingle()
-        actaNormas = actaData
-      } catch { /* columnas pueden no existir en actas */ }
+        if (eActa) console.warn('[NuevoInforme] acta:', eActa.message)
+        actaNormas = actaData ? { ...actaData, procedimientos: actaData.procedimientos_wss || actaData.procedimientos } : null
+      } catch (e) { console.warn('[NuevoInforme] acta:', e.message) }
+
+      // Equipos: lo que dice el acta (lo que realmente se usó en terreno);
+      // si no hay acta, lo planificado en la asignación. Se completan marca,
+      // modelo, serie y certificado desde el catálogo de equipos cuando existen.
+      try {
+        let base = []
+        if (Array.isArray(actaNormas?.equipos) && actaNormas.equipos.some(e => e?.nombre || e?.codigo)) {
+          base = actaNormas.equipos.filter(e => e?.nombre || e?.codigo).map(e => ({ codigo: (e.codigo || '').trim(), nombre: (e.nombre || '').trim() }))
+        } else {
+          const d = String(asigData?.descripcion_actividad || '')
+          const k = d.indexOf('Equipos/instrumentos:')
+          if (k >= 0) {
+            base = d.slice(k + 'Equipos/instrumentos:'.length).split(/\s*,\s*/).map(x => x.trim()).filter(Boolean).map(x => {
+              const p = x.split(/\s+[—–]\s+/)
+              return p.length >= 2 ? { codigo: p[0].trim(), nombre: p.slice(1).join(' — ').trim() } : { codigo: '', nombre: x }
+            })
+          }
+        }
+        if (base.length) {
+          const codigos = base.map(b => b.codigo).filter(Boolean)
+          const { data: cat } = codigos.length
+            ? await supabase.from('equipos').select('*').in('codigo', codigos)
+            : { data: [] }
+          const campo = (o, ...ks) => { for (const k of ks) if (o?.[k]) return String(o[k]) ; return '' }
+          const filas = base.map(b => {
+            const c = (cat || []).find(x => x.codigo === b.codigo) || {}
+            const vence = campo(c, 'vencimiento_calibracion', 'fecha_vencimiento', 'vigencia_calibracion', 'vence_calibracion')
+            const cert  = campo(c, 'cert_calibracion', 'certificado_calibracion', 'certificado', 'n_certificado')
+            return {
+              codigo_wss:         b.codigo || c.codigo || '',
+              equipo_instrumento: c.equipo_instrumento || b.nombre,
+              marca:              campo(c, 'marca'),
+              modelo:             campo(c, 'modelo'),
+              numero_serie:       campo(c, 'numero_serie', 'n_serie', 'serie', 'nro_serie'),
+              cert_calibracion:   [cert, vence ? `vig. hasta ${String(vence).slice(0, 10).split('-').reverse().join('-')}` : ''].filter(Boolean).join(', '),
+            }
+          })
+          // No pisa lo que ya venga de un borrador guardado
+          setEquiposMedicion(prev => (prev && prev.some(p => p.codigo_wss || p.equipo_instrumento)) ? prev : filas)
+        }
+      } catch (e) { console.warn('[NuevoInforme] equipos:', e.message) }
 
       // Pre-llenar formulario
       setGeneral({
@@ -1286,7 +1337,7 @@ export default function NuevoInforme() {
       }
 
       // Pre-mapear tipos_inspeccion → métodos END
-      if (asigData?.tipos_inspeccion) {
+      if (asigData?.tipos_inspeccion || (Array.isArray(actaNormas?.ensayos) && actaNormas.ensayos.length)) {
         const mapa = {
           // Visual
           'VT': 'IV', 'VISUAL': 'IV', 'IV': 'IV',
@@ -1304,12 +1355,16 @@ export default function NuevoInforme() {
           'T': 'TERMO', 'IRT': 'TERMO', 'TERMOGRAFIA': 'TERMO',
           // Prueba hidrostática / hermeticidad
           'PH': 'HIDRO', 'HIDROSTATICA': 'HIDRO',
+          // Control dimensional
+          'CD': 'CD', 'DIMENSIONAL': 'CD',
           // Prueba de carga / Izaje
           'PL': 'CARGA', 'CG': 'CARGA', 'CARGA': 'CARGA',
           'GM': 'IV',    // Grúas Móviles → incluye visual
           'PG': 'IV',    // Puentes Grúa  → incluye visual
         }
-        const mapped = (asigData.tipos_inspeccion || '').toUpperCase().split(/[\s,/]+/)
+        // Asignación (planificado) + ensayos marcados en el acta (ejecutado)
+        const fuente = [asigData?.tipos_inspeccion || '', ...(Array.isArray(actaNormas?.ensayos) ? actaNormas.ensayos : [])].join(',')
+        const mapped = fuente.toUpperCase().split(/[\s,/]+/)
           .map(t => mapa[t.trim()]).filter(Boolean)
         if (mapped.length > 0) setEnd([...new Set(mapped)])
       }
@@ -1353,6 +1408,25 @@ export default function NuevoInforme() {
   }
   function updateElementoIzaje(i, field, val) {
     setElementosIzaje(prev => prev.map((el, j) => j === i ? { ...el, [field]: val } : el))
+  }
+  // Control dimensional de grilletes: si queda fuera de tolerancia, el
+  // elemento pasa a RECHAZADO y se propone la observación.
+  function updateDimensionalIzaje(i, dim) {
+    setElementosIzaje(prev => prev.map((el, j) => {
+      if (j !== i) return el
+      const nuevo = { ...el, dim }
+      if (dim?.excede) {
+        nuevo.resultado = 'NO_CUMPLE'
+        if (!String(el.observacion || '').trim()) {
+          const malas = DIM_GRILLETE.filter(d => {
+            const v = dim.desviacion?.[d.k]; if (v == null) return false
+            return (d.modo === 'reduccion' ? v : Math.abs(v)) > 10
+          }).map(d => `${d.label} ${dim.desviacion[d.k] > 0 && d.modo === 'reduccion' ? '−' : ''}${Math.abs(dim.desviacion[d.k])}%`)
+          nuevo.observacion = `Fuera de tolerancia dimensional ±10% (ASME B30.26): ${malas.join(', ')}`
+        }
+      }
+      return nuevo
+    }))
   }
   function removeElementoIzaje(i) {
     setElementosIzaje(prev => prev.filter((_, j) => j !== i))
@@ -1529,6 +1603,10 @@ export default function NuevoInforme() {
         setGuardando(false)
         const err = r1.error || r2.error
         if (err) { setErrorGuardar(err.message); return }
+        if (estado !== 'BORRADOR') {
+          await registrarMedicionesGrilletes(r1.data.id, cumpleItems, general)
+          await registrarMedicionesGrilletes(r2.data.id, noCumpleItems, general)
+        }
         alert(`Se generaron 2 informes IZAJE:\n✅ Aceptados → ID ${r1.data.id}\n❌ Rechazados → ID ${r2.data.id}`)
         try { localStorage.removeItem('wss_borrador_informe') } catch {}
         navigate(`/informes/${r1.data.id}`)
@@ -1549,6 +1627,9 @@ export default function NuevoInforme() {
         setErrorGuardar(error.message)
       }
       return
+    }
+    if (tipo === 'IZAJE' && estado !== 'BORRADOR') {
+      await registrarMedicionesGrilletes(data.id, elementosIzaje, general)
     }
     try { localStorage.removeItem('wss_borrador_informe') } catch {}
     navigate(`/informes/${data.id}`)
@@ -1913,7 +1994,8 @@ export default function NuevoInforme() {
                             </thead>
                             <tbody>
                               {filas.map((el, rowIdx) => (
-                                <tr key={el._i} style={{ background: rowIdx % 2 === 0 ? '#fff' : '#F8FAFC' }}>
+                                <Fragment key={el._i}>
+                                <tr style={{ background: rowIdx % 2 === 0 ? '#fff' : '#F8FAFC' }}>
                                   <td style={{ ...S.td, textAlign:'center', fontWeight:700, color:'#475569', width:36 }}>{rowIdx + 1}</td>
                                   <td style={S.tdInput}>
                                     <input className="input" value={el.n_sello || ''}
@@ -1959,6 +2041,15 @@ export default function NuevoInforme() {
                                       style={{ background:'none', border:'none', color:'#EF4444', cursor:'pointer', fontSize:15 }}>✕</button>
                                   </td>
                                 </tr>
+                                {String(el.tipo || '').startsWith('Grillete') && (
+                                  <tr style={{ background: rowIdx % 2 === 0 ? '#fff' : '#F8FAFC' }}>
+                                    <td></td>
+                                    <td colSpan={cols.length + 4} style={{ padding: '0 6px 6px' }}>
+                                      <DimensionalGrillete el={el} onChange={dim => updateDimensionalIzaje(el._i, dim)} />
+                                    </td>
+                                  </tr>
+                                )}
+                                </Fragment>
                               ))}
                             </tbody>
                           </table>
@@ -3097,7 +3188,7 @@ export default function NuevoInforme() {
               </button>
             </div>
             <p style={{ fontSize:12, color:'#64748B', marginBottom:14 }}>
-              Selecciona el equipo WSS y completa N° serie y certificado de calibración.
+              Vienen precargados desde el acta (o la asignación). Basta el código interno WSS: la marca, serie y calibración están en el registro del equipo.
             </p>
             {equiposMedicion.length === 0 ? (
               <div style={{ color:'var(--gris)', fontSize:13, padding:'14px 0', textAlign:'center', borderTop:'1px dashed #E2E8F0' }}>
@@ -3121,6 +3212,7 @@ export default function NuevoInforme() {
                         value={em.codigo_wss}
                         onChange={e => {
                           const eq = catalogoEquipos.find(c => c.codigo === e.target.value)
+                          if (!eq && e.target.value) return   // opción "desde el acta": se deja igual
                           setEquiposMedicion(prev => prev.map((x, j) => j === i ? {
                             ...x,
                             codigo_wss:          eq?.codigo || '',
@@ -3129,45 +3221,23 @@ export default function NuevoInforme() {
                         }}
                         style={{ width:'100%', fontSize:13 }}>
                         <option value="">— Selecciona equipo —</option>
+                        {em.codigo_wss && !catalogoEquipos.some(c => c.codigo === em.codigo_wss) && (
+                          <option value={em.codigo_wss}>{em.codigo_wss} — {em.equipo_instrumento} (desde el acta)</option>
+                        )}
                         {catalogoEquipos.map(eq => (
                           <option key={eq.codigo} value={eq.codigo}>
                             {eq.codigo} — {eq.equipo_instrumento}
                           </option>
                         ))}
                       </select>
+                      {!em.codigo_wss && em.equipo_instrumento && (
+                        <div style={{ fontSize: 11.5, color: '#92400E', marginTop: 4 }}>
+                          Desde el acta: <b>{em.equipo_instrumento}</b> (sin código). Selecciónalo en la lista para dejarlo con su código WSS.
+                        </div>
+                      )}
                     </div>
-
-                    {/* Fila 2: Marca + Modelo */}
-                    <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:8, marginBottom:8 }}>
-                      <div>
-                        <label style={{ fontSize:11, fontWeight:700, color:'#64748B', textTransform:'uppercase', letterSpacing:'.3px', display:'block', marginBottom:4 }}>Marca</label>
-                        <input className="input" value={em.marca}
-                          onChange={e => setEquiposMedicion(prev => prev.map((x, j) => j === i ? { ...x, marca: e.target.value } : x))}
-                          placeholder="Marca" style={{ fontSize:13, width:'100%' }} />
-                      </div>
-                      <div>
-                        <label style={{ fontSize:11, fontWeight:700, color:'#64748B', textTransform:'uppercase', letterSpacing:'.3px', display:'block', marginBottom:4 }}>Modelo</label>
-                        <input className="input" value={em.modelo}
-                          onChange={e => setEquiposMedicion(prev => prev.map((x, j) => j === i ? { ...x, modelo: e.target.value } : x))}
-                          placeholder="Modelo" style={{ fontSize:13, width:'100%' }} />
-                      </div>
-                    </div>
-
-                    {/* Fila 3: N° Serie + Certificado */}
-                    <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:8 }}>
-                      <div>
-                        <label style={{ fontSize:11, fontWeight:700, color:'#64748B', textTransform:'uppercase', letterSpacing:'.3px', display:'block', marginBottom:4 }}>N° Serie</label>
-                        <input className="input" value={em.numero_serie}
-                          onChange={e => setEquiposMedicion(prev => prev.map((x, j) => j === i ? { ...x, numero_serie: e.target.value } : x))}
-                          placeholder="N° serie" style={{ fontSize:13, width:'100%' }} />
-                      </div>
-                      <div>
-                        <label style={{ fontSize:11, fontWeight:700, color:'#64748B', textTransform:'uppercase', letterSpacing:'.3px', display:'block', marginBottom:4 }}>Cert. calibración</label>
-                        <input className="input" value={em.cert_calibracion}
-                          onChange={e => setEquiposMedicion(prev => prev.map((x, j) => j === i ? { ...x, cert_calibracion: e.target.value } : x))}
-                          placeholder="CAL-2025-XXXX, vig. hasta..." style={{ fontSize:13, width:'100%' }} />
-                      </div>
-                    </div>
+                    {/* Marca, modelo, serie y calibración ya están en el registro
+                        del equipo bajo su código interno WSS: no se repiten aquí. */}
                   </div>
                 ))}
               </div>
@@ -3411,6 +3481,14 @@ export default function NuevoInforme() {
             <button className="btn btn-secondary" onClick={() => navigate('/informes')} disabled={guardando}>
               Cancelar
             </button>
+            {ultimoGuardado && (
+              <span style={{ fontSize: 12, alignSelf: 'center', color: ultimoGuardado === 'error' ? '#B91C1C' : '#16A34A' }}
+                title="Se guarda solo en este equipo, 1 segundo después de cada cambio">
+                {ultimoGuardado === 'error'
+                  ? '⚠ No se pudo autoguardar (memoria del navegador llena)'
+                  : `✓ Autoguardado ${ultimoGuardado.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`}
+              </span>
+            )}
             <button className="btn btn-secondary" onClick={() => guardar('BORRADOR')} disabled={guardando}>
               {guardando ? 'Guardando...' : '💾 Guardar borrador'}
             </button>
