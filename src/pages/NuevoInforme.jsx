@@ -1241,18 +1241,64 @@ export default function NuevoInforme() {
 
       setAsignacion(asigData || null)
 
-      // Intentar obtener normas desde acta de terreno como respaldo
+      // Acta de terreno vigente más reciente (respaldo de normas y fuente de
+      // los equipos realmente usados). Antes pedía la columna "procedimientos",
+      // que no existe en el acta (es procedimientos_wss): la consulta fallaba
+      // sin avisar y el informe nunca tomaba nada del acta.
       let actaNormas = null
       try {
-        const { data: actaData } = await supabase
+        const { data: actaData, error: eActa } = await supabase
           .from('actas_terreno')
-          .select('norma_ejecucion,norma_evaluacion,procedimientos')
+          .select('*')
           .eq('ot_numero', n)
+          .or('estado.is.null,estado.neq.Anulada')
           .order('created_at', { ascending: false })
           .limit(1)
           .maybeSingle()
-        actaNormas = actaData
-      } catch { /* columnas pueden no existir en actas */ }
+        if (eActa) console.warn('[NuevoInforme] acta:', eActa.message)
+        actaNormas = actaData ? { ...actaData, procedimientos: actaData.procedimientos_wss || actaData.procedimientos } : null
+      } catch (e) { console.warn('[NuevoInforme] acta:', e.message) }
+
+      // Equipos: lo que dice el acta (lo que realmente se usó en terreno);
+      // si no hay acta, lo planificado en la asignación. Se completan marca,
+      // modelo, serie y certificado desde el catálogo de equipos cuando existen.
+      try {
+        let base = []
+        if (Array.isArray(actaNormas?.equipos) && actaNormas.equipos.some(e => e?.nombre || e?.codigo)) {
+          base = actaNormas.equipos.filter(e => e?.nombre || e?.codigo).map(e => ({ codigo: (e.codigo || '').trim(), nombre: (e.nombre || '').trim() }))
+        } else {
+          const d = String(asigData?.descripcion_actividad || '')
+          const k = d.indexOf('Equipos/instrumentos:')
+          if (k >= 0) {
+            base = d.slice(k + 'Equipos/instrumentos:'.length).split(/\s*,\s*/).map(x => x.trim()).filter(Boolean).map(x => {
+              const p = x.split(/\s+[—–]\s+/)
+              return p.length >= 2 ? { codigo: p[0].trim(), nombre: p.slice(1).join(' — ').trim() } : { codigo: '', nombre: x }
+            })
+          }
+        }
+        if (base.length) {
+          const codigos = base.map(b => b.codigo).filter(Boolean)
+          const { data: cat } = codigos.length
+            ? await supabase.from('equipos').select('*').in('codigo', codigos)
+            : { data: [] }
+          const campo = (o, ...ks) => { for (const k of ks) if (o?.[k]) return String(o[k]) ; return '' }
+          const filas = base.map(b => {
+            const c = (cat || []).find(x => x.codigo === b.codigo) || {}
+            const vence = campo(c, 'vencimiento_calibracion', 'fecha_vencimiento', 'vigencia_calibracion', 'vence_calibracion')
+            const cert  = campo(c, 'cert_calibracion', 'certificado_calibracion', 'certificado', 'n_certificado')
+            return {
+              codigo_wss:         b.codigo || c.codigo || '',
+              equipo_instrumento: c.equipo_instrumento || b.nombre,
+              marca:              campo(c, 'marca'),
+              modelo:             campo(c, 'modelo'),
+              numero_serie:       campo(c, 'numero_serie', 'n_serie', 'serie', 'nro_serie'),
+              cert_calibracion:   [cert, vence ? `vig. hasta ${String(vence).slice(0, 10).split('-').reverse().join('-')}` : ''].filter(Boolean).join(', '),
+            }
+          })
+          // No pisa lo que ya venga de un borrador guardado
+          setEquiposMedicion(prev => (prev && prev.some(p => p.codigo_wss || p.equipo_instrumento)) ? prev : filas)
+        }
+      } catch (e) { console.warn('[NuevoInforme] equipos:', e.message) }
 
       // Pre-llenar formulario
       setGeneral({
@@ -3121,6 +3167,7 @@ export default function NuevoInforme() {
                         value={em.codigo_wss}
                         onChange={e => {
                           const eq = catalogoEquipos.find(c => c.codigo === e.target.value)
+                          if (!eq && e.target.value) return   // opción "desde el acta": se deja igual
                           setEquiposMedicion(prev => prev.map((x, j) => j === i ? {
                             ...x,
                             codigo_wss:          eq?.codigo || '',
@@ -3129,12 +3176,20 @@ export default function NuevoInforme() {
                         }}
                         style={{ width:'100%', fontSize:13 }}>
                         <option value="">— Selecciona equipo —</option>
+                        {em.codigo_wss && !catalogoEquipos.some(c => c.codigo === em.codigo_wss) && (
+                          <option value={em.codigo_wss}>{em.codigo_wss} — {em.equipo_instrumento} (desde el acta)</option>
+                        )}
                         {catalogoEquipos.map(eq => (
                           <option key={eq.codigo} value={eq.codigo}>
                             {eq.codigo} — {eq.equipo_instrumento}
                           </option>
                         ))}
                       </select>
+                      {!em.codigo_wss && em.equipo_instrumento && (
+                        <div style={{ fontSize: 11.5, color: '#92400E', marginTop: 4 }}>
+                          Desde el acta: <b>{em.equipo_instrumento}</b> (sin código). Selecciónalo en la lista para dejarlo con su código WSS.
+                        </div>
+                      )}
                     </div>
 
                     {/* Fila 2: Marca + Modelo */}
