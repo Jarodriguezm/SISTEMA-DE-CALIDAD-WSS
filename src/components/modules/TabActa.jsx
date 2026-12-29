@@ -53,6 +53,23 @@ function ordenarAsignaciones(lista) {
 
 const fechaCL = f => f ? String(f).slice(0, 10).split('-').reverse().join('-') : '—'
 
+// ── RUT chileno ───────────────────────────────────────────────────────────────
+function rutValido(r) {
+  const s = String(r || '').replace(/[^0-9kK]/g, '').toUpperCase()
+  if (s.length < 2) return false
+  const cuerpo = s.slice(0, -1), dv = s.slice(-1)
+  let suma = 0, m = 2
+  for (let i = cuerpo.length - 1; i >= 0; i--) { suma += Number(cuerpo[i]) * m; m = m === 7 ? 2 : m + 1 }
+  const esp = 11 - (suma % 11)
+  return dv === (esp === 11 ? '0' : esp === 10 ? 'K' : String(esp))
+}
+function formatearRut(r) {
+  const s = String(r || '').replace(/[^0-9kK]/g, '').toUpperCase()
+  if (s.length < 2) return s
+  return s.slice(0, -1).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + '-' + s.slice(-1)
+}
+const horaFirma = f => f ? new Date(f).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''
+
 // ── Helpers de estilo ─────────────────────────────────────────────────────────
 const inp = {
   width: '100%', padding: '7px 10px', border: '1px solid #CBD5E1',
@@ -229,6 +246,9 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
     // Firmas
     nombre_cliente:         ot.contacto || '',
     cargo_cliente:          '',
+    rut_cliente:            '',
+    firma_cliente_en:       null,
+    firma_inspector_en:     null,
     firma_cliente_b64:      null,
     sede_wss:               ot.sede || '',
     nombre_inspector_firma: inspAsig[0] || ot.inspector || '',
@@ -251,6 +271,10 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
   function removeEquipo(i) { setForm(f => ({ ...f, equipos: f.equipos.filter((_, idx) => idx !== i) })) }
 
   async function guardar() {
+    if (form.rut_cliente && !rutValido(form.rut_cliente)) {
+      setError('El RUT del cliente no es válido. Revisa el número y el dígito verificador, o déjalo en blanco.')
+      return
+    }
     setGuardando(true)
     setError('')
     try {
@@ -294,6 +318,9 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
         horario_viaje_fin:      form.horario_viaje_fin || null,
         nombre_cliente:         form.nombre_cliente || null,
         cargo_cliente:          form.cargo_cliente || null,
+        rut_cliente:            form.rut_cliente ? formatearRut(form.rut_cliente) : null,
+        firma_cliente_en:       form.firma_cliente_b64 ? form.firma_cliente_en : null,
+        firma_inspector_en:     form.firma_inspector_b64 ? form.firma_inspector_en : null,
         firma_cliente_b64:      form.firma_cliente_b64 || null,
         sede_wss:               form.sede_wss,
         nombre_inspector_firma: form.nombre_inspector_firma || null,
@@ -310,6 +337,10 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
         const { error: e } = await supabase.from('actas_terreno').insert(payload)
         if (!e) { insErr = null; break }
         if (e.code === '23505') { numero_acta++; insErr = e; continue }
+        if (e.code === 'PGRST204' || e.code === '42703') {
+          insErr = new Error('Faltan columnas nuevas en la base (RUT y hora de firma). Hay que correr sql_actas_firmas.sql en Supabase. El acta NO se emitió.')
+          break
+        }
         insErr = e; break
       }
       if (insErr) throw insErr
@@ -566,11 +597,25 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
               <Lbl>Nombre</Lbl>
               <input style={inp} value={form.nombre_cliente} onChange={e => set('nombre_cliente', e.target.value)} />
             </div>
-            <div style={{ marginBottom: 12 }}>
-              <Lbl>Cargo</Lbl>
-              <input style={inp} value={form.cargo_cliente} onChange={e => set('cargo_cliente', e.target.value)} />
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 12 }}>
+              <div>
+                <Lbl>Cargo</Lbl>
+                <input style={inp} value={form.cargo_cliente} onChange={e => set('cargo_cliente', e.target.value)} />
+              </div>
+              <div>
+                <Lbl>RUT</Lbl>
+                <input style={{ ...inp, borderColor: form.rut_cliente && !rutValido(form.rut_cliente) ? '#F87171' : '#CBD5E1' }}
+                  value={form.rut_cliente} placeholder="12.345.678-9" inputMode="text"
+                  onChange={e => set('rut_cliente', e.target.value)}
+                  onBlur={() => { if (rutValido(form.rut_cliente)) set('rut_cliente', formatearRut(form.rut_cliente)) }} />
+                {form.rut_cliente && !rutValido(form.rut_cliente) && (
+                  <div style={{ fontSize: 10.5, color: '#B91C1C', marginTop: 3 }}>RUT no válido</div>
+                )}
+              </div>
             </div>
-            <FirmaCanvas label="Firma cliente" value={form.firma_cliente_b64} onChange={v => set('firma_cliente_b64', v)} />
+            <FirmaCanvas label="Firma cliente" value={form.firma_cliente_b64}
+              onChange={v => setForm(f => ({ ...f, firma_cliente_b64: v, firma_cliente_en: v ? new Date().toISOString() : null }))} />
+            {form.firma_cliente_en && <div style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>Firmado el {horaFirma(form.firma_cliente_en)}</div>}
           </div>
 
           {/* Inspector */}
@@ -586,7 +631,13 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
               <Lbl>Nombre Inspector</Lbl>
               <input style={inp} value={form.nombre_inspector_firma} onChange={e => set('nombre_inspector_firma', e.target.value)} />
             </div>
-            <FirmaCanvas label="Firma inspector" value={form.firma_inspector_b64} onChange={v => set('firma_inspector_b64', v)} />
+            <div style={{ fontSize: 11.5, color: '#475569', marginBottom: 8 }}>
+              Bajo la firma se imprime: <b>Inspector{form.nivel_snt_tc1a ? ` Nivel ${form.nivel_snt_tc1a} SNT-TC-1A` : ''}{form.sede_wss ? ` · Sede ${form.sede_wss}` : ''}</b>
+              {!form.nivel_snt_tc1a && <span style={{ color: '#92400E' }}> (completa el Nivel SNT-TC-1A en la sección Inspector)</span>}
+            </div>
+            <FirmaCanvas label="Firma inspector" value={form.firma_inspector_b64}
+              onChange={v => setForm(f => ({ ...f, firma_inspector_b64: v, firma_inspector_en: v ? new Date().toISOString() : null }))} />
+            {form.firma_inspector_en && <div style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>Firmado el {horaFirma(form.firma_inspector_en)}</div>}
           </div>
         </div>
       </Seccion>
@@ -1107,7 +1158,7 @@ function VisorActa({ acta, archivo, archivando, onArchivar, puedeAnular, onAnula
           {acta.horario_terreno_inicio && acta.horario_terreno_fin &&
             <Fila label="Terreno" valor={`${acta.horario_terreno_inicio} – ${acta.horario_terreno_fin}`} />}
           {acta.nombre_inspector_firma && <Fila label="Firma inspector"    valor={acta.nombre_inspector_firma} />}
-          {acta.nombre_cliente       && <Fila label="Firma cliente"        valor={`${acta.nombre_cliente}${acta.cargo_cliente ? ` · ${acta.cargo_cliente}` : ''}`} />}
+          {acta.nombre_cliente       && <Fila label="Firma cliente"        valor={`${acta.nombre_cliente}${acta.cargo_cliente ? ` · ${acta.cargo_cliente}` : ''}${acta.rut_cliente ? ` · RUT ${acta.rut_cliente}` : ''}`} />}
         </div>
       )}
 
