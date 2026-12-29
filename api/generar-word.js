@@ -5,7 +5,7 @@
 import { createClient } from '@supabase/supabase-js'
 import {
   Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell,
-  ImageRun, AlignmentType, BorderStyle, WidthType, ShadingType, VerticalAlign,
+  ImageRun, AlignmentType, BorderStyle, WidthType, ShadingType, VerticalAlign, TableLayoutType,
 } from 'docx'
 
 export const config = { maxDuration: 60 }
@@ -101,8 +101,8 @@ function subtitulo(texto) {
 
 function parrafo(texto, opts = {}) {
   return new Paragraph({
-    spacing:   { before: 60, after: 60 },
-    alignment: opts.center ? AlignmentType.CENTER : AlignmentType.LEFT,
+    spacing:   { before: 60, after: 60, line: 276 },
+    alignment: opts.center ? AlignmentType.CENTER : opts.left ? AlignmentType.LEFT : AlignmentType.JUSTIFIED,
     children:  [new TextRun({
       text:  String(texto ?? ''),
       size:  opts.size || 20,
@@ -318,7 +318,7 @@ export default async function handler(req, res) {
   })
 
   children.push(new Table({
-    width:        { size: 9600, type: WidthType.DXA },
+    width:        { size: 9600, type: WidthType.DXA }, layout: TableLayoutType.FIXED,
     columnWidths: [2800, 4800, 2000],
     rows:         [new TableRow({ children: [celdaWSS, celdaTitulo, celdaINN] })],
   }))
@@ -327,7 +327,7 @@ export default async function handler(req, res) {
 
   // ═══ TABLA DATOS CLIENTE / OT ═════════════════════════════════════════════
   children.push(new Table({
-    width:        { size: 9600, type: WidthType.DXA },
+    width:        { size: 9600, type: WidthType.DXA }, layout: TableLayoutType.FIXED,
     columnWidths: [1600, 3200, 1600, 3200],
     rows: [
       infoRow('Solicitante',         inf.cliente_nombre || '—',  'Orden de Trabajo (OT)', inf.ot_numero || '—'),
@@ -357,7 +357,7 @@ export default async function handler(req, res) {
   // ═══ 1. ALCANCES GENERALES ════════════════════════════════════════════════
   children.push(seccion('1', 'Alcances Generales'))
   children.push(new Table({
-    width:        { size: 9600, type: WidthType.DXA },
+    width:        { size: 9600, type: WidthType.DXA }, layout: TableLayoutType.FIXED,
     columnWidths: [2800, 6800],
     rows: [
       new TableRow({ children: [cel('Inspector(es)',            { bold: true, bg: GRIS_CLARO, size: 18 }), cel(inspectoresStr,                         { size: 18 })] }),
@@ -398,7 +398,7 @@ export default async function handler(req, res) {
       ],
     }))
     children.push(new Table({
-      width:        { size: 9600, type: WidthType.DXA },
+      width:        { size: 9600, type: WidthType.DXA }, layout: TableLayoutType.FIXED,
       columnWidths: [2600, 7000],
       rows:         [hdrEq, ...rowsEq],
     }))
@@ -432,7 +432,7 @@ export default async function handler(req, res) {
       })
     })
     children.push(new Table({
-      width:        { size: 9600, type: WidthType.DXA },
+      width:        { size: 9600, type: WidthType.DXA }, layout: TableLayoutType.FIXED,
       columnWidths: [450, 1350, 1100, 5300, 1400],
       rows:         [hdrEl, ...rowsEl],
     }))
@@ -462,7 +462,7 @@ export default async function handler(req, res) {
         ] })
       })
       children.push(new Table({
-        width:        { size: 9600, type: WidthType.DXA },
+        width:        { size: 9600, type: WidthType.DXA }, layout: TableLayoutType.FIXED,
         columnWidths: [450, 1050, 1250, 1250, 1250, 1250, 1000, 1000, 1100],
         rows:         [hdrDim, ...rowsDim],
       }))
@@ -561,7 +561,7 @@ export default async function handler(req, res) {
       if (celdas.length === 1) {
         celdas.push(new TableCell({ width: { size: 4800, type: WidthType.DXA }, shading: blancoBg(), borders: sinBordes(), children: [new Paragraph({ children: [] })] }))
       }
-      children.push(new Table({ width: { size: 9600, type: WidthType.DXA }, columnWidths: [4800, 4800], rows: [new TableRow({ children: celdas })] }))
+      children.push(new Table({ width: { size: 9600, type: WidthType.DXA }, layout: TableLayoutType.FIXED, columnWidths: [4800, 4800], rows: [new TableRow({ children: celdas })] }))
       children.push(espaciador(80))
     }
   }
@@ -595,7 +595,7 @@ export default async function handler(req, res) {
   })
 
   children.push(new Table({
-    width:        { size: 9600, type: WidthType.DXA },
+    width:        { size: 9600, type: WidthType.DXA }, layout: TableLayoutType.FIXED,
     columnWidths: Array(totalFirmas).fill(anchoCelda),
     rows:         [new TableRow({ children: [...firmasInsp, firmaSup] })],
   }))
@@ -623,7 +623,10 @@ export default async function handler(req, res) {
       properties: {
         page: {
           size:   { width: 12240, height: 15840 },
-          margin: { top: 720, right: 720, bottom: 720, left: 720 },
+          // Carta 21,59 cm. Márgenes laterales de 2,33 cm → ancho útil 9600 twips
+          // (16,9 cm), exactamente el ancho de todas las tablas: texto y tablas
+          // quedan alineados a ambos bordes. Arriba/abajo 1,9 cm.
+          margin: { top: 1080, right: 1320, bottom: 1080, left: 1320 },
         },
       },
       children,
