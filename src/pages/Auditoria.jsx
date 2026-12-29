@@ -397,7 +397,7 @@ function TabTrazabilidad() {
           : (
             <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
               <div style={{ overflowX: 'auto' }}>
-                <table className="tabla" style={{ fontSize: 12 }}>
+                <table className="tabla" style={{ fontSize: 12, minWidth: 1100 }}>
                   <thead>
                     <tr>
                       <th>N° Informe</th>
@@ -427,7 +427,7 @@ function TabTrazabilidad() {
                               {r.codigo_informe}
                             </span>
                           </td>
-                          <td style={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          <td title={r.producto || ''} style={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {r.producto || '—'}
                           </td>
                           <td>
@@ -436,7 +436,7 @@ function TabTrazabilidad() {
                             </span>
                           </td>
                           <td><BadgeArea area={r.area} /></td>
-                          <td style={{ maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          <td title={r.cliente || ''} style={{ maxWidth: 170, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {r.cliente || '—'}
                           </td>
                           <td>
@@ -641,7 +641,8 @@ export default function Auditoria() {
   const [tab, setTab] = useState('trazabilidad')
 
   return (
-    <div>
+    // Márgenes laterales y ancho máximo: la tabla no queda pegada a los bordes
+    <div style={{ maxWidth: 1440, margin: '0 auto', padding: '8px clamp(12px, 2.5vw, 32px) 40px', boxSizing: 'border-box' }}>
       <div style={{ marginBottom: 20 }}>
         <h1>Auditoría y Trazabilidad</h1>
         <p className="text-sm" style={{ marginTop: 4, color: 'var(--gris)' }}>
