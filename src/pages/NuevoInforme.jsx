@@ -1406,6 +1406,25 @@ export default function NuevoInforme() {
   function addElementoIzaje() {
     setElementosIzaje(prev => [...prev, { tipo:'', n_sello:'', descripcion:'', resultado:'', observacion:'' }])
   }
+  // Repite el último elemento: mismos datos de identificación, sellos +1,
+  // sin resultado ni mediciones (cada grillete se mide por separado).
+  function duplicarUltimoIzaje() {
+    setElementosIzaje(prev => {
+      const ult = prev[prev.length - 1]
+      if (!ult) return [...prev, { tipo:'', n_sello:'', descripcion:'', resultado:'', observacion:'' }]
+      const mas1 = v => { const s = String(v ?? '').trim(); return /^\d+$/.test(s) ? String(Number(s) + 1).padStart(s.length, '0') : s }
+      const { resultado: _r, observacion: _o, dim, n_serie: _ns, ...base } = ult
+      return [...prev, {
+        ...base,
+        n_sello:   mas1(ult.n_sello),
+        sello_wss: mas1(ult.sello_wss),
+        n_serie:   '',
+        resultado: '', observacion: '',
+        // conserva la selección de catálogo (marca/modelo/tamaño), no las medidas
+        dim: dim ? { marca: dim.marca, modelo: dim.modelo, catalogo_id: dim.catalogo_id } : undefined,
+      }]
+    })
+  }
   function updateElementoIzaje(i, field, val) {
     setElementosIzaje(prev => prev.map((el, j) => j === i ? { ...el, [field]: val } : el))
   }
@@ -1477,6 +1496,8 @@ export default function NuevoInforme() {
           inspector_nombre:  usuario?.nombre || usuario?.email,
           supervisor_nombre: general.supervisor_nombre,
           datos_equipo:      equipo,
+          elementos_izaje:   tipo === 'IZAJE' ? elementosIzaje : [],
+          equipos_medicion:  equiposMedicion,
           end_aplicados:     endAplicados,
           mediciones,
           hallazgos,
@@ -2077,6 +2098,15 @@ export default function NuevoInforme() {
                       ))}
                     </div>
                   )}
+
+                  {/* Agregar al final de la lista: no hay que subir a buscar el botón */}
+                  <div style={{ display:'flex', gap:8, flexWrap:'wrap', marginTop:10 }}>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={addElementoIzaje}>+ Agregar elemento</button>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={duplicarUltimoIzaje}
+                      title="Copia tipo, medida, marca, modelo y capacidad del último elemento. Los sellos suben en 1. Las mediciones y el resultado quedan en blanco.">
+                      ⧉ Repetir el último (sellos +1)
+                    </button>
+                  </div>
 
                   {/* Resumen */}
                   <div style={{ marginTop:12, display:'flex', gap:16, fontSize:12 }}>
