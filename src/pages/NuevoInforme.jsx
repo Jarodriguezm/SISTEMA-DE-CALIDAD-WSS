@@ -1088,6 +1088,67 @@ export default function NuevoInforme() {
     setBorradorData(null)
   }
 
+  // ── Reabrir un informe ya guardado (?desde=<id>) ─────────────────────────
+  // Carga todo lo guardado en la base para corregirlo y volver a generarlo.
+  // Solo informes no aprobados ni enviados: al guardar se ACTUALIZA el mismo
+  // registro (mismo número de informe), no se crea uno nuevo.
+  const desdeId = searchParams.get('desde')
+  const [editandoInforme, setEditandoInforme] = useState(null)   // { id, numero, estado }
+  const [errorEdicion, setErrorEdicion]       = useState('')
+  useEffect(() => {
+    if (!desdeId) return
+    let vivo = true
+    ;(async () => {
+      const { data: inf, error } = await supabase.from('informes').select('*').eq('id', desdeId).maybeSingle()
+      if (!vivo) return
+      if (error || !inf) { setErrorEdicion(error?.message || 'No se encontró el informe'); return }
+      if (['APROBADO', 'ENVIADO'].includes(inf.estado)) {
+        setErrorEdicion(`El informe está ${inf.estado.toLowerCase()}: ya no se edita. Si hay que corregirlo, se emite una revisión.`)
+        return
+      }
+      const de = inf.datos_equipo || {}
+      const {
+        equipos_izaje_adicionales, elementos_izaje, fotos_inspeccion, equipo_medicion,
+        inspectores_ot, tanques: tk, lineas: ln, croquis, ...restoEquipo
+      } = de
+      const partirTxt = s => String(s || '').split(/\s*,\s*/).map(x => x.trim()).filter(Boolean)
+      setTipo(inf.tipo_equipo || '')
+      setOtInput(inf.ot_numero || '')
+      setGeneral({
+        ot_numero:         inf.ot_numero || '',
+        cliente_nombre:    inf.cliente_nombre || '',
+        lugar:             inf.lugar || '',
+        fecha_inspeccion:  inf.fecha_inspeccion ? String(inf.fecha_inspeccion).slice(0, 10) : '',
+        supervisor_nombre: inf.supervisor_nombre || '',
+      })
+      setNormas({
+        norma_ejecucion:  Array.isArray(inf.norma_ejecucion_arr) && inf.norma_ejecucion_arr.length ? inf.norma_ejecucion_arr : partirTxt(inf.norma_ejecucion),
+        norma_evaluacion: partirTxt(inf.norma_evaluacion),
+        procedimientos:   partirTxt(inf.procedimientos),
+      })
+      setEquipo(restoEquipo)
+      setEquiposIzaje(equipos_izaje_adicionales?.length ? equipos_izaje_adicionales : [{}])
+      setElementosIzaje(elementos_izaje || [])
+      setFotosInspeccion(fotos_inspeccion || [])
+      setEquiposMedicion(equipo_medicion || [])
+      setInspectoresOT(inspectores_ot || [])
+      if (tk?.length) setTanques(tk)
+      if (ln?.length) setLineas(ln)
+      if (croquis) setDatosVisuales(croquis)
+      setEnd(inf.end_aplicados || [])
+      setMediciones(inf.mediciones || [])
+      setHallazgos(inf.hallazgos || [])
+      setResultado(inf.resultado || '')
+      if (inf.texto_ia) setTextoIA(inf.texto_ia)
+      const { data: otData } = await supabase.from('ots').select('*').eq('ot_numero', inf.ot_numero).maybeSingle()
+      setOtCargada(otData || { ot_numero: inf.ot_numero, cliente: inf.cliente_nombre, direccion_faena: inf.lugar, supervisor: inf.supervisor_nombre })
+      setEditandoInforme({ id: inf.id, numero: inf.codigo_informe || inf.numero || inf.id, estado: inf.estado })
+      setBorradorDisponible(false)
+    })()
+    return () => { vivo = false }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [desdeId])
+
   // Detectar borrador guardado al montar
   useEffect(() => {
     try {
@@ -1608,6 +1669,20 @@ export default function NuevoInforme() {
 
     // ── Con conexión → subir directo a Supabase ───────────────────────────
 
+    // Informe reabierto: se actualiza el MISMO registro (mismo número)
+    if (editandoInforme?.id) {
+      const { data: upd, error: eUpd } = await supabase.from('informes')
+        .update({ ...payload, updated_at: new Date().toISOString() })
+        .eq('id', editandoInforme.id).select('id')
+      setGuardando(false)
+      if (eUpd) { setErrorGuardar(eUpd.message); return }
+      if (!upd?.length) { setErrorGuardar('No se guardaron los cambios: no tienes permiso para modificar este informe (o ya fue aprobado).'); return }
+      if (tipo === 'IZAJE' && estado !== 'BORRADOR') await registrarMedicionesGrilletes(editandoInforme.id, elementosIzaje, general)
+      try { localStorage.removeItem('wss_borrador_informe') } catch {}
+      navigate(`/informes/${editandoInforme.id}`)
+      return
+    }
+
     // Para IZAJE: si hay elementos de ambos tipos → generar 2 informes separados
     if (tipo === 'IZAJE') {
       const cumpleItems   = elementosIzaje.filter(e => e.resultado === 'CUMPLE')
@@ -1688,6 +1763,19 @@ export default function NuevoInforme() {
           )}
         </div>
       </div>
+
+      {/* Editando un informe ya guardado */}
+      {editandoInforme && (
+        <div style={{ background:'#EFF6FF', border:'1px solid #93C5FD', borderRadius:10, padding:'10px 16px', marginBottom:14, fontSize:13, color:'#1E3A8A' }}>
+          ✏️ Estás corrigiendo el informe guardado <b>{editandoInforme.numero}</b> (estado {String(editandoInforme.estado || '').toLowerCase().replace('_', ' ')}).
+          Al guardar se actualiza ese mismo informe: no se crea uno nuevo ni cambia su número.
+        </div>
+      )}
+      {errorEdicion && (
+        <div style={{ background:'#FEF2F2', border:'1px solid #FCA5A5', borderRadius:10, padding:'10px 16px', marginBottom:14, fontSize:13, color:'#991B1B' }}>
+          ⚠ {errorEdicion}
+        </div>
+      )}
 
       {/* Banner borrador guardado */}
       {borradorDisponible && (
