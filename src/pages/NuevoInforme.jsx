@@ -165,7 +165,7 @@ const CRITICIDADES = ['Crítico', 'Mayor', 'Menor', 'Observación']
 // Familia GRUA:     Equipos mayores               → Cap|Luz|Vel|CertOp|UltInsp
 
 const TIPOS_IZAJE = {
-  hardware: ['Grillete','Grillete conector','Cáncamo Giratorio','Cáncamo Fijo','Gancho'],
+  hardware: ['Grillete','Grillete conector','Cáncamo Giratorio','Cáncamo Fijo','Gancho','Magnético de izaje'],
   eslinga:  ['Eslinga Plana','Eslinga cadena','Eslinga cable de acero','Eslinga textil'],
   grua:     ['Grúa Puente','Grúa Pórtico','Grúa Horquilla','Grúa Articulada','Grúa Móvil','Aparejo diferencial'],
   otro:     ['Esparrago','Otro'],
@@ -1140,6 +1140,7 @@ export default function NuevoInforme() {
         lugar:             inf.lugar || '',
         fecha_inspeccion:  inf.fecha_inspeccion ? String(inf.fecha_inspeccion).slice(0, 10) : '',
         supervisor_nombre: inf.supervisor_nombre || '',
+        numero_acta:       inf.numero_acta || '',
       })
       setNormas({
         norma_ejecucion:  Array.isArray(inf.norma_ejecucion_arr) && inf.norma_ejecucion_arr.length ? inf.norma_ejecucion_arr : partirTxt(inf.norma_ejecucion),
@@ -1393,6 +1394,10 @@ export default function NuevoInforme() {
         lugar:             otData.direccion_faena || '',
         fecha_inspeccion:  asigData?.fecha_inspeccion || new Date().toISOString().split('T')[0],
         supervisor_nombre: asigData?.supervisor || otData.supervisor || '',
+        // Acta vigente más reciente de la OT
+        numero_acta:       actaNormas
+          ? (actaNormas.codigo_acta || (actaNormas.numero_acta ? `D-${actaNormas.numero_acta}` : '') || actaNormas.numero_acta_manual || '')
+          : '',
       })
 
       // Pre-llenar normas: prioridad asignación → acta → memoria localStorage
@@ -1623,6 +1628,8 @@ export default function NuevoInforme() {
 
   async function guardar(estado) {
     if (!tipo) return setErrorGuardar('Selecciona el tipo de equipo')
+    if (estado !== 'BORRADOR' && !String(general.numero_acta || '').trim())
+      return setErrorGuardar('Indica el N° de acta de inspección: todo informe debe ir asociado a su acta.')
     setGuardando(true); setErrorGuardar('')
     // Guardar memoria por cliente antes de insertar
     const clienteKey = `wss_cliente_${(general.cliente_nombre || '').replace(/\s+/g, '_').toLowerCase()}`
@@ -1647,6 +1654,7 @@ export default function NuevoInforme() {
       lugar:               general.lugar,
       fecha_inspeccion:    general.fecha_inspeccion,
       supervisor_nombre:   general.supervisor_nombre,
+      numero_acta:         general.numero_acta || null,
       inspector_id:        usuario?.id,
       inspector_nombre:    [usuario?.nombre, usuario?.apellido].filter(Boolean).join(' ') || usuario?.email,
       norma_ejecucion:     normas.norma_ejecucion.join(', '),
@@ -1974,6 +1982,16 @@ export default function NuevoInforme() {
               <input className="input" value={general.supervisor_nombre}
                 onChange={e => setGeneral(p => ({ ...p, supervisor_nombre: e.target.value }))}
                 placeholder="Nombre del supervisor" />
+            </div>
+            <div>
+              <label style={S.label}>N° Acta de inspección <span style={{ color: 'red' }}>*</span></label>
+              <input className="input" value={general.numero_acta || ''}
+                onChange={e => setGeneral(p => ({ ...p, numero_acta: e.target.value }))}
+                placeholder="Ej: D-5051 (se toma del acta de la OT)"
+                style={!general.numero_acta ? { borderColor: '#FCA5A5', background: '#FFF7F7' } : undefined} />
+              {!general.numero_acta && (
+                <div style={{ fontSize: 11, color: '#B91C1C', marginTop: 3 }}>La OT no tiene acta vigente. Todo informe debe indicar su acta.</div>
+              )}
             </div>
           </div>
         </div>
