@@ -1,4 +1,5 @@
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useRef, useEffect, useCallback, Fragment } from 'react'
+import DimensionalGrillete, { registrarMedicionesGrilletes, DIMENSIONES as DIM_GRILLETE } from '../components/modules/DimensionalGrillete'
 
 // Fix mobile keyboard dismiss: textarea con estado local, solo sincroniza al perder foco
 const LABEL_SECCION_IA = {
@@ -1408,6 +1409,25 @@ export default function NuevoInforme() {
   function updateElementoIzaje(i, field, val) {
     setElementosIzaje(prev => prev.map((el, j) => j === i ? { ...el, [field]: val } : el))
   }
+  // Control dimensional de grilletes: si queda fuera de tolerancia, el
+  // elemento pasa a RECHAZADO y se propone la observación.
+  function updateDimensionalIzaje(i, dim) {
+    setElementosIzaje(prev => prev.map((el, j) => {
+      if (j !== i) return el
+      const nuevo = { ...el, dim }
+      if (dim?.excede) {
+        nuevo.resultado = 'NO_CUMPLE'
+        if (!String(el.observacion || '').trim()) {
+          const malas = DIM_GRILLETE.filter(d => {
+            const v = dim.desviacion?.[d.k]; if (v == null) return false
+            return (d.modo === 'reduccion' ? v : Math.abs(v)) > 10
+          }).map(d => `${d.label} ${dim.desviacion[d.k] > 0 && d.modo === 'reduccion' ? '−' : ''}${Math.abs(dim.desviacion[d.k])}%`)
+          nuevo.observacion = `Fuera de tolerancia dimensional ±10% (ASME B30.26): ${malas.join(', ')}`
+        }
+      }
+      return nuevo
+    }))
+  }
   function removeElementoIzaje(i) {
     setElementosIzaje(prev => prev.filter((_, j) => j !== i))
   }
@@ -1583,6 +1603,10 @@ export default function NuevoInforme() {
         setGuardando(false)
         const err = r1.error || r2.error
         if (err) { setErrorGuardar(err.message); return }
+        if (estado !== 'BORRADOR') {
+          await registrarMedicionesGrilletes(r1.data.id, cumpleItems, general)
+          await registrarMedicionesGrilletes(r2.data.id, noCumpleItems, general)
+        }
         alert(`Se generaron 2 informes IZAJE:\n✅ Aceptados → ID ${r1.data.id}\n❌ Rechazados → ID ${r2.data.id}`)
         try { localStorage.removeItem('wss_borrador_informe') } catch {}
         navigate(`/informes/${r1.data.id}`)
@@ -1603,6 +1627,9 @@ export default function NuevoInforme() {
         setErrorGuardar(error.message)
       }
       return
+    }
+    if (tipo === 'IZAJE' && estado !== 'BORRADOR') {
+      await registrarMedicionesGrilletes(data.id, elementosIzaje, general)
     }
     try { localStorage.removeItem('wss_borrador_informe') } catch {}
     navigate(`/informes/${data.id}`)
@@ -1967,7 +1994,8 @@ export default function NuevoInforme() {
                             </thead>
                             <tbody>
                               {filas.map((el, rowIdx) => (
-                                <tr key={el._i} style={{ background: rowIdx % 2 === 0 ? '#fff' : '#F8FAFC' }}>
+                                <Fragment key={el._i}>
+                                <tr style={{ background: rowIdx % 2 === 0 ? '#fff' : '#F8FAFC' }}>
                                   <td style={{ ...S.td, textAlign:'center', fontWeight:700, color:'#475569', width:36 }}>{rowIdx + 1}</td>
                                   <td style={S.tdInput}>
                                     <input className="input" value={el.n_sello || ''}
@@ -2013,6 +2041,15 @@ export default function NuevoInforme() {
                                       style={{ background:'none', border:'none', color:'#EF4444', cursor:'pointer', fontSize:15 }}>✕</button>
                                   </td>
                                 </tr>
+                                {String(el.tipo || '').startsWith('Grillete') && (
+                                  <tr style={{ background: rowIdx % 2 === 0 ? '#fff' : '#F8FAFC' }}>
+                                    <td></td>
+                                    <td colSpan={cols.length + 4} style={{ padding: '0 6px 6px' }}>
+                                      <DimensionalGrillete el={el} onChange={dim => updateDimensionalIzaje(el._i, dim)} />
+                                    </td>
+                                  </tr>
+                                )}
+                                </Fragment>
                               ))}
                             </tbody>
                           </table>
