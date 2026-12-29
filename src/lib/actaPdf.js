@@ -45,14 +45,17 @@ export function htmlActa(a, ot) {
   const ensayos = Array.isArray(a.ensayos) ? a.ensayos : []
   const listaEns = [...ENSAYOS_PDF, ...ensayos.filter(e => !ENSAYOS_PDF.includes(e))]
   const equipos = Array.isArray(a.equipos) ? a.equipos.filter(e => e && (e.nombre || e.codigo)) : []
-  const firma = (lbl, img, nombre, extra) => `
+  // La firma va como fondo "contain": se ajusta al recuadro sin deformarse
+  // ni recortarse (una <img> sin medidas fijas salía cortada en el PDF).
+  const firma = (lbl, img, nombre, lineas, cuando) => `
     <td colspan="2" style="border:1px solid #9CA3AF;padding:8px;vertical-align:top;width:50%">
       <div style="font-size:8.5px;font-weight:700;color:#475569;text-transform:uppercase">${esc(lbl)}</div>
-      <div style="height:78px;display:flex;align-items:center;justify-content:center;margin:4px 0">
-        ${img ? `<img src="${img}" style="max-height:78px;max-width:100%" />` : '<span style="color:#9CA3AF;font-size:10px">Sin firma</span>'}
-      </div>
-      <div style="border-top:1px solid #111;padding-top:3px;font-size:10.5px;text-align:center">${esc(nombre) || '&nbsp;'}</div>
-      ${extra ? `<div style="font-size:9.5px;text-align:center;color:#475569">${esc(extra)}</div>` : ''}
+      ${img
+        ? `<div style="height:80px;margin:4px 0;background:url('${img}') center / contain no-repeat"></div>`
+        : '<div style="height:80px;margin:4px 0;display:flex;align-items:center;justify-content:center;color:#9CA3AF;font-size:10px">Sin firma</div>'}
+      <div style="border-top:1px solid #111;padding-top:3px;font-size:10.5px;font-weight:700;text-align:center">${esc(nombre) || '&nbsp;'}</div>
+      ${lineas.filter(Boolean).map(l => `<div style="font-size:9.5px;text-align:center;color:#475569">${esc(l)}</div>`).join('')}
+      ${cuando ? `<div style="font-size:8.5px;text-align:center;color:#6B7280;margin-top:2px">Firmado el ${esc(new Date(cuando).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }))}</div>` : ''}
     </td>`
 
   const anulada = a.estado === 'Anulada' ? `
@@ -121,8 +124,10 @@ export function htmlActa(a, ot) {
 
     ${titulo('Firmas')}
     <tr>
-      ${firma('Cliente', a.firma_cliente_b64, a.nombre_cliente, a.cargo_cliente)}
-      ${firma('Inspector WSS', a.firma_inspector_b64, a.nombre_inspector_firma, a.sede_wss ? `Sede ${a.sede_wss}` : '')}
+      ${firma('Cliente', a.firma_cliente_b64, a.nombre_cliente,
+          [a.cargo_cliente, a.rut_cliente ? `RUT ${a.rut_cliente}` : ''], a.firma_cliente_en)}
+      ${firma('Inspector WSS', a.firma_inspector_b64, a.nombre_inspector_firma,
+          [`Inspector${a.nivel_snt_tc1a ? ` Nivel ${a.nivel_snt_tc1a} SNT-TC-1A` : ''}`, a.sede_wss ? `Sede ${a.sede_wss}` : ''], a.firma_inspector_en)}
     </tr>
   </table>
   <div style="font-size:8.5px;color:#6B7280;margin-top:6px;display:flex;justify-content:space-between">
