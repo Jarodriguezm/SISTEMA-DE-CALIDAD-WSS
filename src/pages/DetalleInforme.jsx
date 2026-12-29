@@ -60,6 +60,103 @@ const TIMELINE = [
 const TIMELINE_ORDER = TIMELINE.map(t => t.id)
 
 // ═══════════════════════════════════════════════════════════════════════════
+// ── Tarjeta de sugerencia con acciones ───────────────────────────────────────
+// · Aplicar corrección: la IA ya trae el texto corregido de la sección.
+// · Redactar con este dato: falta información; el inspector la escribe y la
+//   IA reescribe la sección usando SOLO ese dato.
+// · Corregir en el formulario: el problema es de un dato (normas, acta,
+//   equipos, elementos), no del texto.
+const SEC_KEYS = SECCIONES_IA.map(s => s.key)
+const LABEL_SEC = Object.fromEntries(SECCIONES_IA.map(s => [s.key, s.label]))
+const TIPO_SUG = {
+  campo_faltante: { bg: '#FEF2F2', border: '#FECACA', color: '#991B1B', icon: '🔴', label: 'Falta' },
+  inconsistencia: { bg: '#FFFBEB', border: '#FDE68A', color: '#92400E', icon: '⚠️', label: 'Inconsistencia' },
+  norma:          { bg: '#EFF6FF', border: '#BFDBFE', color: '#1D4ED8', icon: '📋', label: 'Norma' },
+  mejora_texto:   { bg: '#F5F3FF', border: '#DDD6FE', color: '#5B21B6', icon: '✏️', label: 'Mejorar texto' },
+}
+
+function SugerenciaIA({ s, informe, textoEdit, aplicada, puedeEditarDatos, onAplicar, onDescartar, onIrFormulario }) {
+  const c = TIPO_SUG[s.tipo] || TIPO_SUG.mejora_texto
+  const campoNorm = String(s.campo || '').toLowerCase().replace(/\s+/g, '_')
+  const seccion = SEC_KEYS.includes(s.seccion_texto) ? s.seccion_texto : (SEC_KEYS.includes(campoNorm) ? campoNorm : null)
+  const [dato, setDato] = useState('')
+  const [trabajando, setTrabajando] = useState(false)
+  const [err, setErr] = useState('')
+
+  async function redactar() {
+    if (!dato.trim()) { setErr('Escribe el dato que falta'); return }
+    setTrabajando(true); setErr('')
+    try {
+      const r = await fetch('/api/generar-informe-ia', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          accion: 'corregir', seccion, texto: textoEdit[seccion] || '', dato: dato.trim(), problema: s.mensaje,
+          contexto: {
+            tipo_equipo: informe.tipo_equipo, ot: informe.ot_numero, cliente: informe.cliente_nombre,
+            norma_ejecucion: informe.norma_ejecucion, norma_evaluacion: informe.norma_evaluacion,
+            resultado: informe.resultado, acta: informe.numero_acta,
+          },
+        }),
+      })
+      const d = await r.json().catch(() => ({}))
+      if (!r.ok || !d.texto) throw new Error(d.error || 'La IA no devolvió texto')
+      onAplicar(seccion, d.texto)
+    } catch (e) { setErr(e.message) } finally { setTrabajando(false) }
+  }
+
+  const btn = (bg, color = '#fff') => ({ fontSize: 12, fontWeight: 700, padding: '6px 12px', borderRadius: 6, border: 'none', cursor: 'pointer', background: bg, color })
+
+  return (
+    <div style={{ padding: '12px 16px', borderRadius: 8, background: aplicada ? '#F0FDF4' : c.bg, border: `1px solid ${aplicada ? '#86EFAC' : c.border}` }}>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 4, flexWrap: 'wrap' }}>
+        <span>{aplicada ? '✅' : c.icon}</span>
+        <span style={{ fontSize: 11, fontWeight: 700, color: c.color, textTransform: 'uppercase', letterSpacing: '.5px' }}>{c.label}</span>
+        <span style={{ fontSize: 11, color: '#94A3B8' }}>· {seccion ? LABEL_SEC[seccion] : (s.campo || 'dato del informe')}</span>
+      </div>
+      <p style={{ margin: '0 0 8px', fontSize: 13, color: '#374151' }}>{s.mensaje}</p>
+
+      {aplicada ? (
+        <div style={{ fontSize: 12, color: '#166534', fontWeight: 600 }}>Corrección aplicada en "{LABEL_SEC[seccion]}". Revísala abajo y guarda los cambios.</div>
+      ) : (
+        <>
+          {/* 1. La IA ya trae la corrección */}
+          {seccion && s.propuesta && (
+            <div style={{ background: '#fff', border: '1px dashed #CBD5E1', borderRadius: 6, padding: '8px 10px', fontSize: 12.5, color: '#334155', marginBottom: 8, whiteSpace: 'pre-wrap' }}>
+              <b style={{ fontSize: 11, color: '#64748B' }}>PROPUESTA:</b> {s.propuesta}
+            </div>
+          )}
+          {/* 2. Falta un dato: lo escribe el inspector */}
+          {seccion && (s.dato_faltante || !s.propuesta) && (
+            <div style={{ marginBottom: 8 }}>
+              <div style={{ fontSize: 11.5, fontWeight: 700, color: '#475569', marginBottom: 4 }}>
+                {s.dato_faltante || '¿Qué quieres agregar o corregir en esta sección?'}
+              </div>
+              <textarea value={dato} onChange={e => setDato(e.target.value)} rows={2}
+                placeholder="Escribe el dato real (ej.: prueba de carga con 200 kg durante 15 min, desplazamiento 0 mm)"
+                style={{ width: '100%', boxSizing: 'border-box', fontSize: 12.5, padding: '6px 8px', borderRadius: 6, border: '1px solid #CBD5E1', fontFamily: 'inherit', resize: 'vertical' }} />
+            </div>
+          )}
+          {err && <div style={{ fontSize: 12, color: '#B91C1C', marginBottom: 6 }}>⚠ {err}</div>}
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {seccion && s.propuesta && (
+              <button type="button" style={btn('#16A34A')} onClick={() => onAplicar(seccion, s.propuesta)}>✅ Aplicar corrección</button>
+            )}
+            {seccion && (s.dato_faltante || !s.propuesta) && (
+              <button type="button" style={btn('#1E3A5F')} disabled={trabajando} onClick={redactar}>
+                {trabajando ? 'Redactando…' : '✍ Redactar con este dato'}
+              </button>
+            )}
+            {!seccion && puedeEditarDatos && (
+              <button type="button" style={btn('#1E3A5F')} onClick={onIrFormulario}>✏️ Corregir en el formulario</button>
+            )}
+            <button type="button" style={btn('#E2E8F0', '#475569')} onClick={onDescartar}>No aplica</button>
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
 export default function DetalleInforme() {
   const { id }      = useParams()
   const navigate    = useNavigate()
@@ -86,6 +183,8 @@ export default function DetalleInforme() {
   // Aprobación supervisor
   const [comentRech,   setComentRech]   = useState('')
   const [aprobando,    setAprobando]    = useState(false)
+  const [aplicadas,    setAplicadas]    = useState([])   // índices de sugerencias aplicadas al texto
+  const [descartadas,  setDescartadas]  = useState([])   // índices descartados por el usuario
   const [msgApro,      setMsgApro]      = useState('')
 
   useEffect(() => { cargar() }, [id])
@@ -101,7 +200,7 @@ export default function DetalleInforme() {
 
   // ── Análisis IA ───────────────────────────────────────────────────────────
   async function analizarConIA() {
-    setAnalizando(true); setMsgIA('')
+    setAnalizando(true); setMsgIA(''); setAplicadas([]); setDescartadas([])
     // Usa el mismo servicio de IA que la generación del informe (Vercel)
     let data = null, errTxt = ''
     try {
@@ -569,35 +668,44 @@ export default function DetalleInforme() {
           )}
         </div>
 
-        {/* Sugerencias */}
-        {analisisIA?.sugerencias?.length > 0 && (
-          <div className="card" style={{ marginBottom: 20 }}>
-            <div style={S.secLbl}>Sugerencias ({analisisIA.sugerencias.length})</div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {analisisIA.sugerencias.map((s, i) => {
-                const TIPO = {
-                  campo_faltante: { bg: '#FEF2F2', border: '#FECACA', color: '#991B1B', icon: '🔴' },
-                  inconsistencia: { bg: '#FFFBEB', border: '#FDE68A', color: '#92400E', icon: '⚠️' },
-                  norma:          { bg: '#EFF6FF', border: '#BFDBFE', color: '#1D4ED8', icon: '📋' },
-                  mejora_texto:   { bg: '#F5F3FF', border: '#DDD6FE', color: '#5B21B6', icon: '✏️' },
-                }
-                const c = TIPO[s.tipo] || TIPO.mejora_texto
-                return (
-                  <div key={i} style={{ padding: '12px 16px', borderRadius: 8, background: c.bg, border: `1px solid ${c.border}` }}>
-                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 4 }}>
-                      <span>{c.icon}</span>
-                      <span style={{ fontSize: 11, fontWeight: 700, color: c.color, textTransform: 'uppercase', letterSpacing: '.5px' }}>
-                        {(s.tipo || '').replace('_', ' ')}
-                      </span>
-                      {s.campo && <span style={{ fontSize: 11, color: '#94A3B8' }}>· {s.campo}</span>}
-                    </div>
-                    <p style={{ margin: 0, fontSize: 13, color: '#374151' }}>{s.mensaje}</p>
-                  </div>
-                )
-              })}
+        {/* Sugerencias accionables */}
+        {analisisIA?.sugerencias?.length > 0 && (() => {
+          const VALIDOS = ['campo_faltante', 'inconsistencia', 'norma', 'mejora_texto']
+          const esOk = s => !VALIDOS.includes(s.tipo) || /^\s*✓/.test(s.mensaje || '')
+          const problemas = analisisIA.sugerencias.map((s, i) => ({ ...s, _i: i })).filter(s => !esOk(s) && !descartadas.includes(s._i))
+          const oks = analisisIA.sugerencias.filter(esOk)
+          return (
+            <div className="card" style={{ marginBottom: 20 }}>
+              <div style={S.secLbl}>Qué corregir ({problemas.length})</div>
+              {problemas.length === 0 && (
+                <div style={{ fontSize: 13, color: '#166534' }}>✓ No quedan correcciones pendientes. Guarda los cambios del texto si aplicaste alguna.</div>
+              )}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {problemas.map(s => (
+                  <SugerenciaIA key={s._i} s={s} informe={informe} textoEdit={textoEdit}
+                    aplicada={aplicadas.includes(s._i)}
+                    puedeEditarDatos={(esMio || esSuperv) && !['APROBADO', 'ENVIADO'].includes(informe.estado)}
+                    onAplicar={(sec, texto) => { setTextoEdit(prev => ({ ...prev, [sec]: texto })); setAplicadas(a => [...a, s._i]) }}
+                    onDescartar={() => setDescartadas(d => [...d, s._i])}
+                    onIrFormulario={() => navigate(`/informes/nuevo?desde=${informe.id}`)} />
+                ))}
+              </div>
+              {aplicadas.length > 0 && (
+                <div style={{ marginTop: 12, fontSize: 12.5, color: '#92400E', background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: 8, padding: '8px 12px' }}>
+                  Aplicaste {aplicadas.length} corrección(es) en el texto. Revísalas abajo y pincha <b>💾 Guardar cambios</b> para que queden en el informe.
+                </div>
+              )}
+              {oks.length > 0 && (
+                <details style={{ marginTop: 12 }}>
+                  <summary style={{ cursor: 'pointer', fontSize: 12, color: '#166534', fontWeight: 700 }}>✓ Revisado y correcto ({oks.length})</summary>
+                  <ul style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12, color: '#475569' }}>
+                    {oks.map((s, i) => <li key={i}>{s.campo ? `${s.campo}: ` : ''}{String(s.mensaje || '').replace(/^\s*✓\s*/, '')}</li>)}
+                  </ul>
+                </details>
+              )}
             </div>
-          </div>
-        )}
+          )
+        })()}
 
         {/* Editor de secciones */}
         <div className="card" style={{ marginBottom: 20 }}>
