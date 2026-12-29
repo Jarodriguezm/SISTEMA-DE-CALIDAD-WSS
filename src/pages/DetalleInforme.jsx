@@ -102,11 +102,18 @@ export default function DetalleInforme() {
   // ── Análisis IA ───────────────────────────────────────────────────────────
   async function analizarConIA() {
     setAnalizando(true); setMsgIA('')
-    const { data, error: e } = await supabase.functions.invoke('revisar-informe', {
-      body: { informe_id: id, informe }
-    })
+    // Usa el mismo servicio de IA que la generación del informe (Vercel)
+    let data = null, errTxt = ''
+    try {
+      const r = await fetch('/api/generar-informe-ia', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accion: 'revisar', informe }),
+      })
+      data = await r.json().catch(() => null)
+      if (!r.ok || !data || data.error) errTxt = data?.error || `El servicio de IA respondió ${r.status}`
+    } catch (ex) { errTxt = ex.message || 'Sin conexión con el servicio de IA' }
     setAnalizando(false)
-    if (e || data?.error) { setMsgIA('❌ ' + (e?.message || data?.error)); return }
+    if (errTxt) { setMsgIA('❌ ' + errTxt); return }
     setAnalisisIA(data)
     if (data.texto_mejorado) setTextoEdit(prev => ({ ...prev, ...data.texto_mejorado }))
     setMsgIA('✅ Análisis completado — revisa las sugerencias y el texto mejorado abajo')
@@ -333,8 +340,13 @@ export default function DetalleInforme() {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 20, flexWrap: 'wrap', gap: 12 }}>
         <div>
           <h1 style={{ margin: 0, fontSize: 22, fontWeight: 800, color: '#1E3A5F' }}>
-            {informe.codigo_informe || informe.numero || 'Informe sin número'}
+            {informe.codigo_informe || informe.numero || 'Borrador de informe'}
           </h1>
+          {!(informe.codigo_informe || informe.numero) && (
+            <div style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
+              El N° oficial DII se asigna al enviar a revisión.
+            </div>
+          )}
           <div style={{ fontSize: 13, color: '#64748B', marginTop: 6, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             {informe.tipo_equipo && (
               <span style={{ background: '#EFF6FF', color: '#1D4ED8', padding: '2px 10px', borderRadius: 12, fontWeight: 700, fontSize: 11 }}>
