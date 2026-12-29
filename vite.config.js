@@ -29,6 +29,10 @@ export default defineConfig({
       workbox: {
         // Cachear todos los assets estáticos de la app
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+        // El bundle principal ya pasa los 2 MiB del límite por defecto y el
+        // build de producción fallaba. Se sube a 5 MiB para que siga entrando
+        // al caché offline (los inspectores trabajan sin señal en faena).
+        maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         // No usar navigate fallback para no interferir con rutas de Supabase
         navigateFallback: null,
         // Cacheo inteligente de llamadas a Supabase
