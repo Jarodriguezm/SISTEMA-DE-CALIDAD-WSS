@@ -147,7 +147,8 @@ const METODOS_END = [
   { id: 'IV',    label: 'Inspección Visual (IV)' },
   { id: 'LP',    label: 'Líquidos Penetrantes (LP)' },
   { id: 'PM',    label: 'Partículas Magnéticas (PM)' },
-  { id: 'UT_E',  label: 'UT Espesores (UT-E)' },
+  { id: 'CD',    label: 'Control Dimensional (CD)' },
+  { id: 'UT_E', label: 'UT Espesores (UT-E)' },
   { id: 'UT_F',  label: 'UT Detección de Fallas (UT-F)' },
   { id: 'UTPA',  label: 'Ultrasonido Phased Array (UTPA)' },
   { id: 'TERMO', label: 'Termografía (IRT)' },
@@ -979,6 +980,7 @@ export default function NuevoInforme() {
   const [datosVisuales, setDatosVisuales] = useState({})
 
   // ── Borrador automático ──────────────────────────────────────────────────
+  const [ultimoGuardado, setUltimoGuardado]         = useState(null)   // Date | 'error'
   const [borradorDisponible, setBorradorDisponible] = useState(false)
   const [borradorData, setBorradorData]             = useState(null)
 
@@ -1165,9 +1167,10 @@ export default function NuevoInforme() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [elementosIzaje, tipo])
 
-  // Auto-guardar borrador cada 2 segundos cuando hay cambios
+  // Auto-guardar borrador 1 segundo después de cada cambio
   useEffect(() => {
     const timer = setTimeout(() => {
+      if (!tipo && !otInput) return
       try {
         const lineasSafe = lineas.map(l => ({
           ...l,
@@ -1180,8 +1183,9 @@ export default function NuevoInforme() {
           datosVisuales, inspectoresOT,
           otCargada, asignacion,
         }))
-      } catch {}
-    }, 2000)
+        setUltimoGuardado(new Date())
+      } catch (e) { setUltimoGuardado('error') }
+    }, 1000)
     return () => clearTimeout(timer)
   }, [otInput, tipo, general, normas, equipo, endAplicados, mediciones,
       hallazgos, resultado, textoIA, elementosIzaje, equiposIzaje,
@@ -1332,7 +1336,7 @@ export default function NuevoInforme() {
       }
 
       // Pre-mapear tipos_inspeccion → métodos END
-      if (asigData?.tipos_inspeccion) {
+      if (asigData?.tipos_inspeccion || (Array.isArray(actaNormas?.ensayos) && actaNormas.ensayos.length)) {
         const mapa = {
           // Visual
           'VT': 'IV', 'VISUAL': 'IV', 'IV': 'IV',
@@ -1350,12 +1354,16 @@ export default function NuevoInforme() {
           'T': 'TERMO', 'IRT': 'TERMO', 'TERMOGRAFIA': 'TERMO',
           // Prueba hidrostática / hermeticidad
           'PH': 'HIDRO', 'HIDROSTATICA': 'HIDRO',
+          // Control dimensional
+          'CD': 'CD', 'DIMENSIONAL': 'CD',
           // Prueba de carga / Izaje
           'PL': 'CARGA', 'CG': 'CARGA', 'CARGA': 'CARGA',
           'GM': 'IV',    // Grúas Móviles → incluye visual
           'PG': 'IV',    // Puentes Grúa  → incluye visual
         }
-        const mapped = (asigData.tipos_inspeccion || '').toUpperCase().split(/[\s,/]+/)
+        // Asignación (planificado) + ensayos marcados en el acta (ejecutado)
+        const fuente = [asigData?.tipos_inspeccion || '', ...(Array.isArray(actaNormas?.ensayos) ? actaNormas.ensayos : [])].join(',')
+        const mapped = fuente.toUpperCase().split(/[\s,/]+/)
           .map(t => mapa[t.trim()]).filter(Boolean)
         if (mapped.length > 0) setEnd([...new Set(mapped)])
       }
@@ -3143,7 +3151,7 @@ export default function NuevoInforme() {
               </button>
             </div>
             <p style={{ fontSize:12, color:'#64748B', marginBottom:14 }}>
-              Selecciona el equipo WSS y completa N° serie y certificado de calibración.
+              Vienen precargados desde el acta (o la asignación). Basta el código interno WSS: la marca, serie y calibración están en el registro del equipo.
             </p>
             {equiposMedicion.length === 0 ? (
               <div style={{ color:'var(--gris)', fontSize:13, padding:'14px 0', textAlign:'center', borderTop:'1px dashed #E2E8F0' }}>
@@ -3191,38 +3199,8 @@ export default function NuevoInforme() {
                         </div>
                       )}
                     </div>
-
-                    {/* Fila 2: Marca + Modelo */}
-                    <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:8, marginBottom:8 }}>
-                      <div>
-                        <label style={{ fontSize:11, fontWeight:700, color:'#64748B', textTransform:'uppercase', letterSpacing:'.3px', display:'block', marginBottom:4 }}>Marca</label>
-                        <input className="input" value={em.marca}
-                          onChange={e => setEquiposMedicion(prev => prev.map((x, j) => j === i ? { ...x, marca: e.target.value } : x))}
-                          placeholder="Marca" style={{ fontSize:13, width:'100%' }} />
-                      </div>
-                      <div>
-                        <label style={{ fontSize:11, fontWeight:700, color:'#64748B', textTransform:'uppercase', letterSpacing:'.3px', display:'block', marginBottom:4 }}>Modelo</label>
-                        <input className="input" value={em.modelo}
-                          onChange={e => setEquiposMedicion(prev => prev.map((x, j) => j === i ? { ...x, modelo: e.target.value } : x))}
-                          placeholder="Modelo" style={{ fontSize:13, width:'100%' }} />
-                      </div>
-                    </div>
-
-                    {/* Fila 3: N° Serie + Certificado */}
-                    <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:8 }}>
-                      <div>
-                        <label style={{ fontSize:11, fontWeight:700, color:'#64748B', textTransform:'uppercase', letterSpacing:'.3px', display:'block', marginBottom:4 }}>N° Serie</label>
-                        <input className="input" value={em.numero_serie}
-                          onChange={e => setEquiposMedicion(prev => prev.map((x, j) => j === i ? { ...x, numero_serie: e.target.value } : x))}
-                          placeholder="N° serie" style={{ fontSize:13, width:'100%' }} />
-                      </div>
-                      <div>
-                        <label style={{ fontSize:11, fontWeight:700, color:'#64748B', textTransform:'uppercase', letterSpacing:'.3px', display:'block', marginBottom:4 }}>Cert. calibración</label>
-                        <input className="input" value={em.cert_calibracion}
-                          onChange={e => setEquiposMedicion(prev => prev.map((x, j) => j === i ? { ...x, cert_calibracion: e.target.value } : x))}
-                          placeholder="CAL-2025-XXXX, vig. hasta..." style={{ fontSize:13, width:'100%' }} />
-                      </div>
-                    </div>
+                    {/* Marca, modelo, serie y calibración ya están en el registro
+                        del equipo bajo su código interno WSS: no se repiten aquí. */}
                   </div>
                 ))}
               </div>
@@ -3466,6 +3444,14 @@ export default function NuevoInforme() {
             <button className="btn btn-secondary" onClick={() => navigate('/informes')} disabled={guardando}>
               Cancelar
             </button>
+            {ultimoGuardado && (
+              <span style={{ fontSize: 12, alignSelf: 'center', color: ultimoGuardado === 'error' ? '#B91C1C' : '#16A34A' }}
+                title="Se guarda solo en este equipo, 1 segundo después de cada cambio">
+                {ultimoGuardado === 'error'
+                  ? '⚠ No se pudo autoguardar (memoria del navegador llena)'
+                  : `✓ Autoguardado ${ultimoGuardado.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`}
+              </span>
+            )}
             <button className="btn btn-secondary" onClick={() => guardar('BORRADOR')} disabled={guardando}>
               {guardando ? 'Guardando...' : '💾 Guardar borrador'}
             </button>
