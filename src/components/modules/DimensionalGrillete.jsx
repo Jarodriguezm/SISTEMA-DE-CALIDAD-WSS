@@ -30,6 +30,72 @@ const num = v => { const n = parseFloat(String(v ?? '').replace(',', '.')); retu
 const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
   .replace(/pulgadas?|pulg\.?|in\b/g, '').replace(/["'”″\s-]/g, '')   // "1-1/8" = "1 1/8"
 
+// ── Diagrama de referencia: dónde se toma cada medida ────────────────────────
+// Esquema genérico (no es el dibujo de ninguna marca). Los números coinciden
+// con las columnas de la tabla. "recto" dibuja el grillete en D.
+const NARANJA = '#E8590C'
+// dx: desplaza el número al costado (cotas cortas, para no tapar las flechas)
+function Cota({ x1, y1, x2, y2, n, dx = 0 }) {
+  const mx = (x1 + x2) / 2 + dx, my = (y1 + y2) / 2
+  return (
+    <g stroke={NARANJA} fill={NARANJA}>
+      <line x1={x1} y1={y1} x2={x2} y2={y2} strokeWidth="1.6" markerStart="url(#flecha)" markerEnd="url(#flecha)" />
+      {dx !== 0 && <line x1={(x1 + x2) / 2} y1={my} x2={mx - Math.sign(dx) * 8.5} y2={my} strokeWidth="0.8" />}
+      <circle cx={mx} cy={my} r="8.5" fill="#fff" strokeWidth="1.6" />
+      <text x={mx} y={my + 3.6} textAnchor="middle" fontSize="10.5" fontWeight="800" stroke="none">{n}</text>
+    </g>
+  )
+}
+export function DiagramaGrillete({ tipo }) {
+  const recto = String(tipo || '').toLowerCase().startsWith('recto')
+  // Línea media del cuerpo (se dibuja con trazo grueso = Ø cuerpo)
+  const cuerpo = recto
+    ? 'M62 150 L62 78 A48 48 0 0 1 158 78 L158 150'
+    : 'M62 150 C 30 112, 22 40, 110 32 C 198 40, 190 112, 158 150'
+  const interiorCorona = recto ? 38 : 40
+  return (
+    <svg viewBox="0 0 232 205" width="232" height="205" role="img" aria-label="Dónde medir el grillete"
+      style={{ background: '#fff', border: '1px solid #E2E8F0', borderRadius: 8, flex: '0 0 auto' }}>
+      <defs>
+        <marker id="flecha" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+          <path d="M0 0 L10 5 L0 10 z" fill={NARANJA} />
+        </marker>
+      </defs>
+      {/* Cuerpo */}
+      <path d={cuerpo} fill="none" stroke="#94A3B8" strokeWidth="16" strokeLinecap="round" />
+      <path d={cuerpo} fill="none" stroke="#CBD5E1" strokeWidth="11" strokeLinecap="round" />
+      {/* Orejas y pasador */}
+      <circle cx="62" cy="157" r="15" fill="#CBD5E1" stroke="#94A3B8" strokeWidth="2" />
+      <circle cx="158" cy="157" r="15" fill="#CBD5E1" stroke="#94A3B8" strokeWidth="2" />
+      <rect x="36" y="150" width="150" height="14" rx="3" fill="#F97316" stroke="#C2410C" strokeWidth="1.5" />
+      <rect x="186" y="147" width="10" height="20" rx="2" fill="#F97316" stroke="#C2410C" strokeWidth="1.5" />
+
+      {/* 1 · Ø pasador: a través del pasador, en el centro (zona de contacto) */}
+      <Cota x1={110} y1={150} x2={110} y2={164} n="1" dx={-22} />
+      {/* 2 · Ø cuerpo: grosor del arco en la corona (zona de apoyo de la carga) */}
+      <Cota x1={200} y1={recto ? 22 : 24} x2={200} y2={interiorCorona} n="2" dx={18} />
+      <line x1={110} y1={recto ? 22 : 24} x2={200} y2={recto ? 22 : 24} stroke={NARANJA} strokeWidth="0.8" strokeDasharray="3 2" />
+      <line x1={110} y1={interiorCorona} x2={200} y2={interiorCorona} stroke={NARANJA} strokeWidth="0.8" strokeDasharray="3 2" />
+      {/* 3 · Abertura: entre las caras interiores de las orejas, a la altura del pasador */}
+      <Cota x1={77} y1={188} x2={143} y2={188} n="3" />
+      <line x1={77} y1={170} x2={77} y2={192} stroke={NARANJA} strokeWidth="0.8" strokeDasharray="3 2" />
+      <line x1={143} y1={170} x2={143} y2={192} stroke={NARANJA} strokeWidth="0.8" strokeDasharray="3 2" />
+      {/* 4 · Largo interior: desde el pasador hasta el interior de la corona */}
+      <Cota x1={14} y1={interiorCorona} x2={14} y2={150} n="4" />
+      <line x1={14} y1={interiorCorona} x2={110} y2={interiorCorona} stroke={NARANJA} strokeWidth="0.8" strokeDasharray="3 2" />
+      <line x1={14} y1={150} x2={40} y2={150} stroke={NARANJA} strokeWidth="0.8" strokeDasharray="3 2" />
+      <text x="115" y="201" textAnchor="middle" fontSize="9" fill="#64748B">Esquema {recto ? 'recto (D)' : 'lira'} · referencial</text>
+    </svg>
+  )
+}
+
+const GUIA_MEDICION = [
+  ['1', 'Ø Pasador', 'En el centro del pasador, donde apoya la carga. Ahí se concentra el desgaste.'],
+  ['2', 'Ø Cuerpo', 'En la corona del arco (zona de contacto con la eslinga o gancho). Medir el menor valor.'],
+  ['3', 'Abertura', 'Entre las caras interiores de las orejas, a la altura del pasador. Si aumenta: el grillete se abrió.'],
+  ['4', 'Largo interior', 'Desde el pasador hasta el interior de la corona. Si aumenta: el grillete se estiró.'],
+]
+
 let cacheCatalogo = null
 async function cargarCatalogo() {
   if (cacheCatalogo) return cacheCatalogo
@@ -185,13 +251,37 @@ export default function DimensionalGrillete({ el, onChange }) {
             : <><b>manual</b> — ingresa la medida nominal y de dónde la sacaste</>}
       </div>
 
+      {/* Dónde medir */}
+      <details open={!historial.length} style={{ marginBottom: 10 }}>
+        <summary style={{ cursor: 'pointer', fontSize: 11.5, fontWeight: 700, color: '#475569', marginBottom: 6 }}>📐 Dónde medir</summary>
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+          <DiagramaGrillete tipo={itemCat?.tipo || el.tipo_grillete || ''} />
+          <div style={{ flex: '1 1 220px', display: 'grid', gap: 6 }}>
+            {GUIA_MEDICION.map(([n, t, d]) => (
+              <div key={n} style={{ display: 'flex', gap: 8, fontSize: 11.5, color: '#334155', lineHeight: 1.4 }}>
+                <span style={{ flex: '0 0 20px', height: 20, borderRadius: '50%', border: `1.6px solid ${NARANJA}`, color: NARANJA, fontWeight: 800, fontSize: 11, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>{n}</span>
+                <span><b>{t}:</b> {d}</span>
+              </div>
+            ))}
+            <div style={{ fontSize: 10.5, color: '#64748B' }}>
+              Mide con pie de metro calibrado. El catálogo de cada marca usa sus propias letras: el sistema ya las traduce a estos 4 puntos.
+            </div>
+          </div>
+        </div>
+      </details>
+
       {/* Tabla referencia / medido / % */}
       <div style={{ overflowX: 'auto' }}>
         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
           <thead>
             <tr style={{ background: '#E0ECFA', color: '#1A3A5C' }}>
               <th style={{ textAlign: 'left', padding: '4px 6px' }}>mm</th>
-              {DIMENSIONES.map(d => <th key={d.k} style={{ padding: '4px 6px' }}>{d.label}</th>)}
+              {DIMENSIONES.map((d, i) => (
+                <th key={d.k} style={{ padding: '4px 6px' }}>
+                  <span style={{ display: 'inline-flex', width: 16, height: 16, borderRadius: '50%', border: `1.4px solid ${NARANJA}`, color: NARANJA, fontSize: 10, fontWeight: 800, alignItems: 'center', justifyContent: 'center', marginRight: 4 }}>{i + 1}</span>
+                  {d.label}
+                </th>
+              ))}
             </tr>
           </thead>
           <tbody>
