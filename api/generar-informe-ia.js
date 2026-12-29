@@ -32,8 +32,103 @@ export default async function handler(req, res) {
   const apiKey = process.env.ANTHROPIC_API_KEY
   if (!apiKey) return res.status(500).json({ error: 'ANTHROPIC_API_KEY no configurada' })
 
-  // ── MODO ASISTENTE DE TEXTO (resumir / ampliar secciones) ─────────────────
+  // ── MODO REVISIÓN (score + sugerencias + texto mejorado) ──────────────────
+  // Antes corría en una Edge Function de Supabase que fallaba ("non-2xx").
+  // Aquí usa la misma clave y servicio que la generación, que sí funciona.
   const { accion } = req.body || {}
+  if (accion === 'revisar') {
+    const inf = req.body.informe || {}
+    const txt = inf.texto_ia || {}
+    const de  = inf.datos_equipo || {}
+    const els = Array.isArray(de.elementos_izaje) ? de.elementos_izaje : []
+    const hall = Array.isArray(inf.hallazgos) ? inf.hallazgos : []
+    const secciones = Object.keys(NOMBRES_SECCION)
+      .map(k => `- ${k}: ${txt[k] ? String(txt[k]).slice(0, 600) : '(vacío)'}`).join('\n')
+    const elemTxt = els.length
+      ? els.map((e, i) => `  ${i + 1}. ${[e.tipo, e.medida, e.marca, e.modelo].filter(Boolean).join(' ')}${e.sello_wss ? ` sello ${e.sello_wss}` : ''}${e.dim?.desviacion_max_pct != null ? ` dim. máx ${e.dim.desviacion_max_pct}%` : ''} → ${e.resultado || 'sin evaluar'}`).join('\n')
+      : '  (sin elementos)'
+    const prompt = `Eres revisor técnico de calidad de WSS (organismo de inspección acreditado INN OI 376 / OI 377, NCh-ISO 17020:2012).
+Revisa este informe y responde SOLO con JSON válido (sin markdown).
+
+DATOS:
+- Tipo: ${inf.tipo_equipo || '—'} · OT: ${inf.ot_numero || '—'} · Cliente: ${inf.cliente_nombre || '—'}
+- N° acta: ${inf.numero_acta || 'NO INDICADO'} · Fecha inspección: ${inf.fecha_inspeccion || '—'}
+- Inspector: ${inf.inspector_nombre || '—'} · Supervisor: ${inf.supervisor_nombre || '—'}
+- Norma ejecución: ${inf.norma_ejecucion || 'NO INDICADA'}
+- Norma evaluación: ${inf.norma_evaluacion || 'NO INDICADA'}
+- Procedimientos: ${inf.procedimientos || 'NO INDICADOS'}
+- Métodos: ${(inf.end_aplicados || []).join(', ') || '—'} · Resultado: ${inf.resultado || '—'}
+- Elementos:
+${elemTxt}
+- Hallazgos: ${hall.length}
+- Secciones de texto:
+${secciones}
+
+EVALÚA: secciones vacías o genéricas, coherencia entre resultado y elementos rechazados, normas citadas (ediciones válidas, sin textos mal escritos como "RDC 1999" o "EDIC 1999"), falta de N° de acta, conclusión con resultado claro.
+REGLAS:
+- No inventes datos. Incluye SOLO problemas reales: no incluyas ítems que estén bien (nada de "presente y válido").
+- Para cada sugerencia indica:
+  · "seccion_texto": la sección de texto a corregir (introduccion, descripcion_equipo, end_realizados, hallazgos, evaluacion, conclusion, recomendaciones) o null si el problema es de un dato del formulario (normas, acta, equipos, elementos).
+  · "propuesta": el texto corregido COMPLETO de esa sección (2-3 oraciones) cuando puedas corregirlo solo con los datos entregados; si no, null.
+  · "dato_faltante": la pregunta concreta al inspector cuando falte información real para corregir (ej. "¿Qué carga se aplicó en la prueba y por cuánto tiempo?"); si no falta nada, null.
+- En texto_mejorado incluye SOLO secciones vacías o pobres, breves, usando solo los datos entregados.
+
+FORMATO:
+{"score": 0-100, "sugerencias": [{"tipo":"campo_faltante|inconsistencia|norma|mejora_texto","campo":"...","mensaje":"...","seccion_texto":"...|null","propuesta":"...|null","dato_faltante":"...|null"}], "texto_mejorado": {"seccion":"texto"}}`
+    try {
+      const r = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+        body: JSON.stringify({ model: 'claude-haiku-4-5-20251001', max_tokens: 4096, messages: [{ role: 'user', content: prompt }] }),
+      })
+      const d = await r.json().catch(() => ({}))
+      if (!r.ok) return res.status(502).json({ error: d?.error?.message || `Error IA (${r.status})` })
+      const t = (d.content || []).find(b => b.type === 'text')?.text || ''
+      const m = t.match(/\{[\s\S]*\}/)
+      if (!m) return res.status(502).json({ error: 'La IA no devolvió un análisis válido. Intenta de nuevo.' })
+      let out
+      try { out = JSON.parse(m[0]) } catch { return res.status(502).json({ error: 'La respuesta de la IA llegó incompleta. Intenta de nuevo.' }) }
+      if (typeof out.score !== 'number') out.score = 50
+      if (!Array.isArray(out.sugerencias)) out.sugerencias = []
+      if (!out.texto_mejorado || typeof out.texto_mejorado !== 'object') out.texto_mejorado = {}
+      return res.status(200).json(out)
+    } catch (e) {
+      return res.status(500).json({ error: e.message })
+    }
+  }
+
+  // ── MODO CORREGIR SECCIÓN con un dato que entrega el inspector ────────────
+  if (accion === 'corregir') {
+    const { seccion = '', texto = '', dato = '', problema = '', contexto = {} } = req.body
+    const nombreSec = NOMBRES_SECCION[seccion] || seccion.replace(/_/g, ' ')
+    const ctx = Object.entries(contexto).filter(([, v]) => v && String(v).trim()).map(([k, v]) => `- ${k}: ${v}`).join('\n')
+    const prompt = `Eres redactor técnico de informes de inspección de WSS (organismo acreditado INN, NCh-ISO 17020). Español técnico, breve y formal.
+${ctx ? `Contexto del informe:\n${ctx}\n` : ''}
+Sección: "${nombreSec}"
+Texto actual:
+${texto || '(vacío)'}
+
+Problema detectado por la revisión: ${problema || '—'}
+Dato que entrega el inspector para corregirlo: ${dato || '(ninguno)'}
+
+Tarea: reescribe la sección incorporando el dato del inspector y corrigiendo el problema. 2 a 4 oraciones. Usa SOLO la información entregada: no inventes valores, marcas, normas ni resultados.
+Devuelve ÚNICAMENTE el texto final de la sección.`
+    try {
+      const r = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+        body: JSON.stringify({ model: 'claude-haiku-4-5-20251001', max_tokens: 1024, messages: [{ role: 'user', content: prompt }] }),
+      })
+      const d = await r.json().catch(() => ({}))
+      if (!r.ok) return res.status(502).json({ error: d?.error?.message || `Error IA (${r.status})` })
+      const t = (d.content || []).find(b => b.type === 'text')?.text || ''
+      return res.json({ texto: t.trim() })
+    } catch (e) {
+      return res.status(500).json({ error: e.message })
+    }
+  }
+
+  // ── MODO ASISTENTE DE TEXTO (resumir / ampliar secciones) ─────────────────
   if (accion === 'resumir' || accion === 'ampliar') {
     const { texto = '', seccion = '', contexto = {} } = req.body
     const nombreSec = NOMBRES_SECCION[seccion] || seccion.replace(/_/g, ' ')
