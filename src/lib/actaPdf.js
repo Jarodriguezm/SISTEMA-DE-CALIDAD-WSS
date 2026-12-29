@@ -30,7 +30,7 @@ export function codigoActa(acta) {
 
 export function nombreArchivoActa(acta, ot, ext = 'pdf') {
   const limpio = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9-]/g, '')
-  const sufijo = acta.modo === 'manual' ? '_manual' : ''
+  const sufijo = (acta.modo === 'manual' ? '_manual' : '') + (acta.estado === 'Anulada' ? '_ANULADA' : '')
   return `REG-DII-001_Acta_${limpio(codigoActa(acta))}_${limpio(ot?.ot_numero || acta.ot_numero)}${sufijo}.${ext}`
 }
 
@@ -55,7 +55,14 @@ export function htmlActa(a, ot) {
       ${extra ? `<div style="font-size:9.5px;text-align:center;color:#475569">${esc(extra)}</div>` : ''}
     </td>`
 
-  return `
+  const anulada = a.estado === 'Anulada' ? `
+  <div style="border:2px solid #B91C1C;background:#FEF2F2;color:#991B1B;padding:8px 10px;margin-bottom:8px;font-size:10.5px;line-height:1.5">
+    <div style="font-size:15px;font-weight:900;letter-spacing:1px">ACTA ANULADA — SIN VALIDEZ</div>
+    Motivo: ${esc(a.motivo_anulacion)}<br/>
+    Anulada por ${esc(a.anulada_por)}${a.anulada_en ? ` el ${new Date(a.anulada_en).toLocaleString('es-CL')}` : ''}${a.reemplazada_por ? ` · Reemplazada por el acta <b>${esc(a.reemplazada_por)}</b>` : ''}
+  </div>
+  <div style="position:absolute;left:0;right:0;top:330px;text-align:center;font-size:120px;font-weight:900;color:rgba(185,28,28,.14);transform:rotate(-28deg);pointer-events:none;z-index:5">ANULADA</div>` : ''
+  return `${anulada}
   <table style="width:100%;border-collapse:collapse;margin-bottom:8px">
     <tr>
       <td style="border:1px solid #9CA3AF;padding:6px 8px;width:24%;text-align:center;vertical-align:middle">
