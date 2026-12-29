@@ -65,10 +65,16 @@ ${elemTxt}
 ${secciones}
 
 EVALÚA: secciones vacías o genéricas, coherencia entre resultado y elementos rechazados, normas citadas (ediciones válidas, sin textos mal escritos como "RDC 1999" o "EDIC 1999"), falta de N° de acta, conclusión con resultado claro.
-REGLAS: no inventes datos; en texto_mejorado incluye SOLO secciones vacías o pobres, breves (2-3 oraciones), usando solo los datos entregados.
+REGLAS:
+- No inventes datos. Incluye SOLO problemas reales: no incluyas ítems que estén bien (nada de "presente y válido").
+- Para cada sugerencia indica:
+  · "seccion_texto": la sección de texto a corregir (introduccion, descripcion_equipo, end_realizados, hallazgos, evaluacion, conclusion, recomendaciones) o null si el problema es de un dato del formulario (normas, acta, equipos, elementos).
+  · "propuesta": el texto corregido COMPLETO de esa sección (2-3 oraciones) cuando puedas corregirlo solo con los datos entregados; si no, null.
+  · "dato_faltante": la pregunta concreta al inspector cuando falte información real para corregir (ej. "¿Qué carga se aplicó en la prueba y por cuánto tiempo?"); si no falta nada, null.
+- En texto_mejorado incluye SOLO secciones vacías o pobres, breves, usando solo los datos entregados.
 
 FORMATO:
-{"score": 0-100, "sugerencias": [{"tipo":"campo_faltante|inconsistencia|norma|mejora_texto","campo":"...","mensaje":"..."}], "texto_mejorado": {"seccion":"texto"}}`
+{"score": 0-100, "sugerencias": [{"tipo":"campo_faltante|inconsistencia|norma|mejora_texto","campo":"...","mensaje":"...","seccion_texto":"...|null","propuesta":"...|null","dato_faltante":"...|null"}], "texto_mejorado": {"seccion":"texto"}}`
     try {
       const r = await fetch('https://api.anthropic.com/v1/messages', {
         method: 'POST',
@@ -86,6 +92,37 @@ FORMATO:
       if (!Array.isArray(out.sugerencias)) out.sugerencias = []
       if (!out.texto_mejorado || typeof out.texto_mejorado !== 'object') out.texto_mejorado = {}
       return res.status(200).json(out)
+    } catch (e) {
+      return res.status(500).json({ error: e.message })
+    }
+  }
+
+  // ── MODO CORREGIR SECCIÓN con un dato que entrega el inspector ────────────
+  if (accion === 'corregir') {
+    const { seccion = '', texto = '', dato = '', problema = '', contexto = {} } = req.body
+    const nombreSec = NOMBRES_SECCION[seccion] || seccion.replace(/_/g, ' ')
+    const ctx = Object.entries(contexto).filter(([, v]) => v && String(v).trim()).map(([k, v]) => `- ${k}: ${v}`).join('\n')
+    const prompt = `Eres redactor técnico de informes de inspección de WSS (organismo acreditado INN, NCh-ISO 17020). Español técnico, breve y formal.
+${ctx ? `Contexto del informe:\n${ctx}\n` : ''}
+Sección: "${nombreSec}"
+Texto actual:
+${texto || '(vacío)'}
+
+Problema detectado por la revisión: ${problema || '—'}
+Dato que entrega el inspector para corregirlo: ${dato || '(ninguno)'}
+
+Tarea: reescribe la sección incorporando el dato del inspector y corrigiendo el problema. 2 a 4 oraciones. Usa SOLO la información entregada: no inventes valores, marcas, normas ni resultados.
+Devuelve ÚNICAMENTE el texto final de la sección.`
+    try {
+      const r = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+        body: JSON.stringify({ model: 'claude-haiku-4-5-20251001', max_tokens: 1024, messages: [{ role: 'user', content: prompt }] }),
+      })
+      const d = await r.json().catch(() => ({}))
+      if (!r.ok) return res.status(502).json({ error: d?.error?.message || `Error IA (${r.status})` })
+      const t = (d.content || []).find(b => b.type === 'text')?.text || ''
+      return res.json({ texto: t.trim() })
     } catch (e) {
       return res.status(500).json({ error: e.message })
     }
