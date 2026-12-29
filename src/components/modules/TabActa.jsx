@@ -769,9 +769,78 @@ function SubirActaManual({ ot, onGuardada, onCancel }) {
 }
 
 // ── Visor de acta existente ───────────────────────────────────────────────────
-function VisorActa({ acta, archivo, archivando, onArchivar }) {
+// ── Anular acta (no se borra: queda con motivo e historial) ───────────────────
+function ModalAnularActa({ acta, actas, onClose, onDone }) {
+  const [motivo, setMotivo] = useState('')
+  const [reemp, setReemp] = useState('')
+  const [enviando, setEnviando] = useState(false)
+  const [error, setError] = useState('')
+  const cod = codigoActa(acta)
+  const candidatas = actas.filter(a => a.id !== acta.id && a.estado !== 'Anulada')
+
+  async function confirmar() {
+    if (motivo.trim().length < 10) { setError('Escribe el motivo (mínimo 10 caracteres)'); return }
+    setEnviando(true); setError('')
+    const { error: e } = await supabase.rpc('fn_acta_anular', {
+      p_id: String(acta.id), p_motivo: motivo.trim(), p_reemplazada_por: reemp || null,
+    })
+    setEnviando(false)
+    if (e) { setError(e.message); return }
+    onDone()
+  }
+
   return (
-    <div className="card" style={{ borderLeft: '4px solid var(--verde)', marginBottom: 14 }}>
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,.55)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
+      onClick={e => { if (e.target === e.currentTarget && !enviando) onClose() }}>
+      <div style={{ background: '#fff', borderRadius: 12, padding: 22, width: '100%', maxWidth: 520, boxShadow: '0 20px 50px rgba(0,0,0,.3)' }}>
+        <h3 style={{ margin: '0 0 6px', color: '#991B1B' }}>Anular acta {cod}</h3>
+        <p style={{ fontSize: 13, color: '#475569', margin: '0 0 14px', lineHeight: 1.55 }}>
+          El acta <b>no se borra</b> y su número no se reutiliza. Queda marcada como <b>ANULADA</b>,
+          con el motivo, quién la anuló y cuándo. Su PDF en Drive se reemplaza por uno con la marca de anulada.
+        </p>
+        {error && <div style={{ background: '#FEE2E2', border: '1px solid #FCA5A5', borderRadius: 8, padding: '8px 12px', fontSize: 13, color: '#991B1B', marginBottom: 12 }}>⚠️ {error}</div>}
+        <Lbl>Motivo de la anulación *</Lbl>
+        <textarea style={{ ...inp, minHeight: 80, resize: 'vertical' }} value={motivo} onChange={e => setMotivo(e.target.value)}
+          placeholder="Ej: Normas de evaluación y ejecución mal registradas (fuera del alcance OI-377). Se reemplaza por acta corregida." />
+        <div style={{ height: 12 }} />
+        <Lbl>Reemplazada por (opcional)</Lbl>
+        <select style={inp} value={reemp} onChange={e => setReemp(e.target.value)}>
+          <option value="">— Sin acta de reemplazo —</option>
+          {candidatas.map(a => <option key={a.id} value={codigoActa(a)}>{codigoActa(a)} · {fechaCL(a.fecha_inspeccion)}</option>)}
+        </select>
+        {candidatas.length === 0 && (
+          <div style={{ fontSize: 12, color: '#92400E', marginTop: 6 }}>
+            Si vas a emitir un acta corregida, emítela primero: así puedes dejarla indicada aquí como reemplazo.
+          </div>
+        )}
+        <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 18 }}>
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={enviando}>Cancelar</button>
+          <button type="button" className="btn" onClick={confirmar} disabled={enviando || motivo.trim().length < 10}
+            style={{ background: '#B91C1C', color: '#fff', minWidth: 140 }}>
+            {enviando ? 'Anulando…' : `Anular ${cod}`}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function VisorActa({ acta, archivo, archivando, onArchivar, puedeAnular, onAnular, reemplazaA }) {
+  const anulada = acta.estado === 'Anulada'
+  return (
+    <div className="card" style={{ borderLeft: `4px solid ${anulada ? '#B91C1C' : 'var(--verde)'}`, marginBottom: 14, opacity: anulada ? 0.92 : 1 }}>
+      {anulada && (
+        <div style={{ background: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: 8, padding: '9px 12px', fontSize: 12.5, color: '#991B1B', marginBottom: 12, lineHeight: 1.55 }}>
+          <b>ACTA ANULADA</b> · {acta.motivo_anulacion}
+          <br />Por {acta.anulada_por || '—'}{acta.anulada_en ? ` el ${new Date(acta.anulada_en).toLocaleString('es-CL')}` : ''}
+          {acta.reemplazada_por && <> · Reemplazada por <b>{acta.reemplazada_por}</b></>}
+        </div>
+      )}
+      {reemplazaA?.length > 0 && (
+        <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 8, padding: '7px 12px', fontSize: 12.5, color: '#1E3A8A', marginBottom: 12 }}>
+          Esta acta reemplaza a: <b>{reemplazaA.join(', ')}</b>
+        </div>
+      )}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
         <div>
           <span style={{ fontFamily: 'monospace', fontWeight: 900, fontSize: 16, color: '#1A3A5C' }}>
@@ -780,7 +849,7 @@ function VisorActa({ acta, archivo, archivando, onArchivar }) {
           {acta.modo === 'manual' && (
             <span className="badge badge-amber" style={{ marginLeft: 10 }}>Manual</span>
           )}
-          <span className="badge badge-green" style={{ marginLeft: 8 }}>{acta.estado}</span>
+          <span className={`badge ${anulada ? 'badge-red' : 'badge-green'}`} style={{ marginLeft: 8, ...(anulada ? { background: '#FEE2E2', color: '#991B1B' } : {}) }}>{acta.estado}</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <span style={{ fontSize: 12, color: '#64748B' }}>
@@ -806,6 +875,10 @@ function VisorActa({ acta, archivo, archivando, onArchivar }) {
               {archivando ? 'Generando…' : '📄 Generar PDF y guardar en Drive'}
             </button>
           ) : null}
+          {puedeAnular && !anulada && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={onAnular}
+              style={{ color: '#B91C1C', borderColor: '#FCA5A5' }}>⛔ Anular</button>
+          )}
         </div>
       </div>
 
@@ -896,6 +969,21 @@ export default function TabActa({ ot, asignaciones = [], onActaCreada }) {
   const { usuario } = useAuth()
   const [archivos, setArchivos] = useState([])        // documentos_ot tipo 'acta'
   const [archivando, setArchivando] = useState(null)  // id del acta que se está archivando
+  const [anulando, setAnulando] = useState(null)      // acta en el modal de anulación
+  const puedeAnular = ['SUPERVISOR', 'ADMIN', 'ADMINISTRADOR'].includes((usuario?.rol || '').toUpperCase())
+
+  // Tras anular: se relee el acta y se sube su PDF con la marca ANULADA
+  async function trasAnular(acta) {
+    setAnulando(null)
+    const { data: fila } = await supabase.from('actas_terreno').select('*').eq('id', acta.id).maybeSingle()
+    if (fila && fila.modo !== 'manual') {
+      setArchivando(fila.id)
+      const info = await archivarActa(fila, ot, usuario)
+      setArchivando(null)
+      if (info.error) alert(`El acta quedó anulada, pero no se pudo subir el PDF con la marca: ${info.error}`)
+    }
+    cargarActas(); onActaCreada && onActaCreada()
+  }
 
   useEffect(() => { cargarActas() }, [ot.ot_numero])
 
@@ -1039,8 +1127,14 @@ export default function TabActa({ ot, asignaciones = [], onActaCreada }) {
           </div>
           {actas.map(a => (
             <VisorActa key={a.id} acta={a} archivo={archivoDe(a)}
-              archivando={archivando === a.id} onArchivar={() => reArchivar(a)} />
+              archivando={archivando === a.id} onArchivar={() => reArchivar(a)}
+              puedeAnular={puedeAnular} onAnular={() => setAnulando(a)}
+              reemplazaA={actas.filter(x => x.reemplazada_por === codigoActa(a)).map(codigoActa)} />
           ))}
+          {anulando && (
+            <ModalAnularActa acta={anulando} actas={actas}
+              onClose={() => setAnulando(null)} onDone={() => trasAnular(anulando)} />
+          )}
         </div>
       )}
     </div>
