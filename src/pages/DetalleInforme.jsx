@@ -825,7 +825,7 @@ function TabIzaje({ datosEq }) {
         <div style={{ overflowX: 'auto' }}>
           <table style={S.tbl}>
             <thead>
-              <tr>{['Tipo', 'N° sello', 'Capacidad', 'Marca', 'Resultado'].map(h =>
+              <tr>{['Tipo', 'Sello WSS', 'Capacidad', 'Marca', 'Resultado'].map(h =>
                 <th key={h} style={S.th}>{h}</th>
               )}</tr>
             </thead>
@@ -833,8 +833,8 @@ function TabIzaje({ datosEq }) {
               {els.map((el, i) => (
                 <tr key={i} style={{ background: i % 2 ? '#F8FAFC' : '#fff' }}>
                   <td style={S.td}>{el.tipo || '—'}</td>
-                  <td style={S.td}>{el.n_sello || '—'}</td>
-                  <td style={S.td}>{el.capacidad ? `${el.capacidad} t` : '—'}</td>
+                  <td style={S.td}>{el.sello_wss || el.n_sello || '—'}{el.sello_wss && el.n_sello ? <span style={{ color: '#94A3B8', fontSize: 11 }}> (ant. {el.n_sello})</span> : null}</td>
+                  <td style={S.td}>{el.capacidad ? (/[a-z]/i.test(String(el.capacidad)) ? el.capacidad : `${el.capacidad} t`) : '—'}</td>
                   <td style={S.td}>{el.marca || '—'}</td>
                   <td style={S.td}><ResultBadge r={el.resultado} /></td>
                 </tr>
