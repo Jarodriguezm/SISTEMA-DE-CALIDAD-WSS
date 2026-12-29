@@ -129,7 +129,14 @@ export default function DetalleInforme() {
     if (!emailDest) { setMsgMail('❌ Ingresa el correo del supervisor'); return }
     setEnviandoMail(true); setMsgMail('')
     const appUrl = `https://sistema-de-calidad-wss.vercel.app/informes/${id}`
-    const codigo = informe.codigo_informe || informe.numero || id
+    // Al pasar a revisión el informe toma su número oficial DII (si aún no lo tiene)
+    let codigo = informe.codigo_informe || informe.numero || id
+    if (!String(codigo).startsWith('DII-')) {
+      const { data: nro, error: eNro } = await supabase.rpc('fn_informe_asignar_numero', { p_informe_id: String(id), p_numero_id: null })
+      if (eNro) { setMsgMail('❌ No se pudo asignar el número DII: ' + eNro.message); setEnviandoMail(false); return }
+      codigo = nro
+      setInforme(prev => ({ ...prev, codigo_informe: nro, numero: nro }))
+    }
     const { data, error: e } = await supabase.functions.invoke('enviar-email', {
       body: {
         to: emailDest,
@@ -339,6 +346,13 @@ export default function DetalleInforme() {
           </div>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          {(esMio || esSuperv) && !['APROBADO', 'ENVIADO'].includes(informe.estado) && (
+            <button onClick={() => navigate(`/informes/nuevo?desde=${informe.id}`)}
+              title="Abre el formulario con todos los datos guardados para corregirlos y volver a generar el informe. Se mantiene el mismo número."
+              style={{ ...S.btnSec, fontSize: 12, padding: '5px 12px' }}>
+              ✏️ Corregir datos
+            </button>
+          )}
           <span style={{ ...S.badge, background: est.bg, color: est.color }}>{est.label}</span>
           {resBadge && <span style={{ ...S.badge, background: resBadge.bg, color: resBadge.color }}>{resBadge.label}</span>}
           {scoreIA != null && (
@@ -825,7 +839,7 @@ function TabIzaje({ datosEq }) {
         <div style={{ overflowX: 'auto' }}>
           <table style={S.tbl}>
             <thead>
-              <tr>{['Tipo', 'N° sello', 'Capacidad', 'Marca', 'Resultado'].map(h =>
+              <tr>{['Tipo', 'Sello WSS', 'Capacidad', 'Marca', 'Resultado'].map(h =>
                 <th key={h} style={S.th}>{h}</th>
               )}</tr>
             </thead>
@@ -833,8 +847,8 @@ function TabIzaje({ datosEq }) {
               {els.map((el, i) => (
                 <tr key={i} style={{ background: i % 2 ? '#F8FAFC' : '#fff' }}>
                   <td style={S.td}>{el.tipo || '—'}</td>
-                  <td style={S.td}>{el.n_sello || '—'}</td>
-                  <td style={S.td}>{el.capacidad ? `${el.capacidad} t` : '—'}</td>
+                  <td style={S.td}>{el.sello_wss || el.n_sello || '—'}{el.sello_wss && el.n_sello ? <span style={{ color: '#94A3B8', fontSize: 11 }}> (ant. {el.n_sello})</span> : null}</td>
+                  <td style={S.td}>{el.capacidad ? (/[a-z]/i.test(String(el.capacidad)) ? el.capacidad : `${el.capacidad} t`) : '—'}</td>
                   <td style={S.td}>{el.marca || '—'}</td>
                   <td style={S.td}><ResultBadge r={el.resultado} /></td>
                 </tr>
