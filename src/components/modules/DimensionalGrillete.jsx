@@ -133,19 +133,40 @@ export default function DimensionalGrillete({ el, onChange }) {
 
   useEffect(() => { cargarCatalogo().then(setCatalogo).catch(() => setCatalogo([])) }, [])
 
-  // Historial del mismo grillete
-  const sello = String(el.sello_wss || '').trim(), serie = String(el.n_serie || '').trim()
+  // Historial del mismo grillete, a través de los años.
+  // Cada inspección pone un sello WSS nuevo y el anterior pasa a "sello
+  // antiguo". Se busca por sello actual, sello antiguo y N° de serie, y se
+  // sigue la cadena de sellos anteriores hacia atrás (año a año).
+  const vacioS = v => { const s = String(v ?? '').trim(); return !s || /^s\/?i$/i.test(s) }
+  const sello  = vacioS(el.sello_wss) ? '' : String(el.sello_wss).trim()
+  const selloAnt = vacioS(el.n_sello) ? '' : String(el.n_sello).trim()
+  const serie  = vacioS(el.n_serie) ? '' : String(el.n_serie).trim()
   useEffect(() => {
-    if (!abierto || (!sello && !serie)) { setHistorial([]); return }
+    if (!abierto || (!sello && !selloAnt && !serie)) { setHistorial([]); return }
     let vivo = true
-    const q = v => `"${String(v).replace(/"/g, '')}"`
-    const filtros = [sello && `sello_wss.eq.${q(sello)}`, serie && serie.toUpperCase() !== 'S/I' && `n_serie.eq.${q(serie)}`].filter(Boolean)
-    if (!filtros.length) return
-    supabase.from('mediciones_grilletes').select('*').or(filtros.join(','))
-      .order('fecha_inspeccion', { ascending: true })
-      .then(({ data }) => { if (vivo) setHistorial(data || []) })
+    ;(async () => {
+      const q = v => `"${String(v).replace(/"/g, '')}"`
+      const vistos = new Map()
+      let sellos = [sello, selloAnt].filter(Boolean)
+      const usados = new Set()
+      for (let paso = 0; paso < 10; paso++) {
+        const nuevos = sellos.filter(s => !usados.has(s))
+        const filtros = [
+          ...nuevos.map(s => `sello_wss.eq.${q(s)}`),
+          ...(paso === 0 && serie ? [`n_serie.eq.${q(serie)}`] : []),
+        ]
+        if (!filtros.length) break
+        nuevos.forEach(s => usados.add(s))
+        const { data } = await supabase.from('mediciones_grilletes').select('*').or(filtros.join(','))
+        ;(data || []).forEach(r => vistos.set(r.id, r))
+        sellos = (data || []).map(r => r.sello_anterior).filter(s => s && !usados.has(s))
+        if (!sellos.length) break
+      }
+      const lista = [...vistos.values()].sort((a, b) => String(a.fecha_inspeccion || '').localeCompare(String(b.fecha_inspeccion || '')))
+      if (vivo) setHistorial(lista)
+    })()
     return () => { vivo = false }
-  }, [abierto, sello, serie])
+  }, [abierto, sello, selloAnt, serie])
 
   const marcas = useMemo(() => [...new Set(catalogo.map(c => c.marca))], [catalogo])
   const marcaSel = dim.marca ?? (marcas.find(m => norm(m) === norm(el.marca)) || '')
@@ -394,7 +415,8 @@ export async function registrarMedicionesGrilletes(informeId, elementos, general
         ot_numero: general?.ot_numero || null,
         fecha_inspeccion: general?.fecha_inspeccion || null,
         sello_wss: String(e.sello_wss || '').trim() || null,
-        n_serie: String(e.n_serie || '').trim() || null,
+        sello_anterior: /^s\/?i$/i.test(String(e.n_sello || '').trim()) ? null : (String(e.n_sello || '').trim() || null),
+        n_serie: /^s\/?i$/i.test(String(e.n_serie || '').trim()) ? null : (String(e.n_serie || '').trim() || null),
         marca: e.dim.marca || e.marca || null,
         modelo: e.dim.modelo || e.modelo || null,
         tamano: e.medida || null,
@@ -408,6 +430,11 @@ export async function registrarMedicionesGrilletes(informeId, elementos, general
       }
     })
   if (!filas.length) return
+  // No duplicar: si este informe ya registró sus mediciones, no se repite
+  if (informeId) {
+    const { data: ya } = await supabase.from('mediciones_grilletes').select('id').eq('informe_id', String(informeId)).limit(1)
+    if (ya?.length) return
+  }
   const { error } = await supabase.from('mediciones_grilletes').insert(filas)
   if (error) console.warn('[grilletes] historial no registrado:', error.message)
 }
