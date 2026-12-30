@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/AuthContext'
+import { registrarMedicionesGrilletes } from '../components/modules/DimensionalGrillete'
 
 // ── Constantes ────────────────────────────────────────────────────────────
 const ESTADO_BADGE = {
@@ -342,7 +343,8 @@ export default function DetalleInforme() {
   // ── Aprobación ────────────────────────────────────────────────────────────
   async function aprobar() {
     setAprobando(true); setMsgApro('')
-    const nombre = usuario?.nombre || usuario?.email || 'Supervisor'
+    // Nombre completo: el Word busca al firmante por nombre para su cargo y certificación
+    const nombre = [usuario?.nombre, usuario?.apellido].filter(Boolean).join(' ').trim() || usuario?.email || 'Supervisor'
     const { error: e } = await supabase.from('informes').update({
       estado: 'APROBADO',
       fecha_aprobacion: new Date().toISOString(),
@@ -352,13 +354,22 @@ export default function DetalleInforme() {
     setAprobando(false)
     if (e) { setMsgApro('❌ ' + e.message); return }
     setInforme(prev => ({ ...prev, estado: 'APROBADO', fecha_aprobacion: new Date().toISOString(), supervisor_nombre: nombre }))
+    // Las mediciones de grilletes entran al historial cuando el informe se
+    // APRUEBA (dato validado por supervisión). Si ya estaban, no se duplican.
+    if (String(informe.tipo_equipo || '').toUpperCase() === 'IZAJE') {
+      const de = informe.datos_equipo || {}
+      await registrarMedicionesGrilletes(id, de.elementos_izaje || [], {
+        ot_numero: informe.ot_numero, fecha_inspeccion: informe.fecha_inspeccion,
+      })
+    }
     setMsgApro('✅ Informe aprobado correctamente')
   }
 
   async function rechazar() {
     if (!comentRech.trim()) { setMsgApro('❌ Escribe un comentario de rechazo'); return }
     setAprobando(true); setMsgApro('')
-    const nombre = usuario?.nombre || usuario?.email || 'Supervisor'
+    // Nombre completo: el Word busca al firmante por nombre para su cargo y certificación
+    const nombre = [usuario?.nombre, usuario?.apellido].filter(Boolean).join(' ').trim() || usuario?.email || 'Supervisor'
     const { error: e } = await supabase.from('informes').update({
       estado: 'RECHAZADO',
       comentario_supervisor: comentRech,
