@@ -236,12 +236,20 @@ export default function DetalleInforme() {
     setEnviandoMail(true); setMsgMail('')
     const appUrl = `https://sistema-de-calidad-wss.vercel.app/informes/${id}`
     // Al pasar a revisión el informe toma su número oficial DII (si aún no lo tiene)
+    // Número y paso a "En revisión" van JUNTOS y antes del correo: si el correo
+    // falla, el informe queda en revisión con su número (no un borrador numerado).
     let codigo = informe.codigo_informe || informe.numero || id
     if (!String(codigo).startsWith('DII-')) {
       const { data: nro, error: eNro } = await supabase.rpc('fn_informe_asignar_numero', { p_informe_id: String(id), p_numero_id: null })
       if (eNro) { setMsgMail('❌ No se pudo asignar el número DII: ' + eNro.message); setEnviandoMail(false); return }
       codigo = nro
       setInforme(prev => ({ ...prev, codigo_informe: nro, numero: nro }))
+    }
+    if (informe.estado === 'BORRADOR') {
+      await supabase.from('informes')
+        .update({ estado: 'EN_REVISION', updated_at: new Date().toISOString() })
+        .eq('id', id)
+      setInforme(prev => ({ ...prev, estado: 'EN_REVISION' }))
     }
     const { data, error: e } = await supabase.functions.invoke('enviar-email', {
       body: {
@@ -273,12 +281,6 @@ export default function DetalleInforme() {
     if (e || data?.error) {
       setMsgMail('❌ ' + (e?.message || data?.error))
       setEnviandoMail(false); return
-    }
-    if (informe.estado === 'BORRADOR') {
-      await supabase.from('informes')
-        .update({ estado: 'EN_REVISION', updated_at: new Date().toISOString() })
-        .eq('id', id)
-      setInforme(prev => ({ ...prev, estado: 'EN_REVISION' }))
     }
     setMsgMail('✅ Email enviado y estado actualizado a "En revisión"')
     setEnviandoMail(false)
