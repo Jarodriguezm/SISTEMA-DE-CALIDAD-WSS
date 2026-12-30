@@ -13,11 +13,13 @@ import Actas from './pages/Actas'
 import ReservaInformes from './pages/ReservaInformes'
 import Calendario from './pages/Calendario'
 import Jornada from './pages/Jornada'
+import Radar from './pages/Radar'
 import Clientes from './pages/Clientes'
 import Procedimientos from './pages/Procedimientos'
 import Acreditaciones from './pages/Acreditaciones'
 import Informes from './pages/Informes'
 import NuevoInforme from './pages/NuevoInforme'
+import FirmaActaCliente from './pages/FirmaActaCliente'
 import DetalleInforme from './pages/DetalleInforme'
 import Documentos from './pages/Documentos'
 import Supervisor from './pages/Supervisor'
@@ -69,6 +71,8 @@ function AppRoutes() {
       <Route path="/matriz-riesgos"  element={<MatrizRiesgos />} />
       <Route path="/matriz-de-riesgos" element={<Navigate to="/matriz-riesgos" replace />} />
       <Route path="/miper"           element={<Navigate to="/matriz-riesgos" replace />} />
+      {/* Firma remota del acta por el cliente (link único, sin cuenta) */}
+      <Route path="/firma-acta/:token" element={<FirmaActaCliente />} />
 
       <Route
         path="/login"
@@ -93,6 +97,7 @@ function AppRoutes() {
       <Route path="/usuarios" element={<RutaPrivada><Usuarios /></RutaPrivada>} />
       <Route path="/calendario" element={<RutaPrivada><Calendario /></RutaPrivada>} />
       <Route path="/jornada" element={<RutaPrivada><Jornada /></RutaPrivada>} />
+      <Route path="/radar" element={<RutaPrivada><Radar /></RutaPrivada>} />
       <Route path="/clientes" element={<RutaPrivada><Clientes /></RutaPrivada>} />
       <Route path="/procedimientos" element={<RutaPrivada><Procedimientos /></RutaPrivada>} />
       <Route path="/acreditaciones" element={<RutaPrivada><Acreditaciones /></RutaPrivada>} />
