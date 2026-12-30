@@ -1708,7 +1708,7 @@ export default function NuevoInforme() {
       if (estado !== 'BORRADOR') {
         try { await asignarNumeroDII(editandoInforme.id, numeroElegido) } catch (e) { alert(e.message) }
       }
-      if (tipo === 'IZAJE' && estado !== 'BORRADOR') await registrarMedicionesGrilletes(editandoInforme.id, elementosIzaje, general)
+      // El historial de grilletes se registra al APROBAR el informe (DetalleInforme)
       try { localStorage.removeItem('wss_borrador_informe') } catch {}
       navigate(`/informes/${editandoInforme.id}`)
       return
@@ -1736,8 +1736,6 @@ export default function NuevoInforme() {
             n1 = await asignarNumeroDII(r1.data.id, numeroElegido)
             n2 = await asignarNumeroDII(r2.data.id, null)
           } catch (e) { alert(e.message) }
-          await registrarMedicionesGrilletes(r1.data.id, cumpleItems, general)
-          await registrarMedicionesGrilletes(r2.data.id, noCumpleItems, general)
         }
         alert(`Se generaron 2 informes IZAJE:\n✅ Aceptados → ${n1}\n❌ Rechazados → ${n2}`)
         try { localStorage.removeItem('wss_borrador_informe') } catch {}
@@ -1762,9 +1760,6 @@ export default function NuevoInforme() {
     }
     if (estado !== 'BORRADOR') {
       try { await asignarNumeroDII(data.id, numeroElegido) } catch (e) { alert(e.message) }
-    }
-    if (tipo === 'IZAJE' && estado !== 'BORRADOR') {
-      await registrarMedicionesGrilletes(data.id, elementosIzaje, general)
     }
     try { localStorage.removeItem('wss_borrador_informe') } catch {}
     navigate(`/informes/${data.id}`)
