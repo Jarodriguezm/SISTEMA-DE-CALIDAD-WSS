@@ -73,11 +73,34 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: `Rol no válido: ${rol}` })
   }
 
+  const emailNorm = String(email).trim().toLowerCase()
   let userId = null
   try {
-    // Crear en Supabase Auth
+    // ¿Ya tiene ficha en el portal? (personas cargadas a mano o importadas
+    // que nunca recibieron cuenta de acceso). En ese caso se crea SOLO la
+    // cuenta, con el MISMO id de la ficha, y no se toca nada más.
+    const { data: fichaExistente } = await supabaseAdmin
+      .from('usuarios').select('id, email').eq('email', emailNorm).maybeSingle()
+
+    if (fichaExistente) {
+      const { data: authData, error: authError } = await supabaseAdmin.auth.admin.createUser({
+        id: fichaExistente.id,          // queda enlazada a su ficha
+        email: emailNorm,
+        password,
+        email_confirm: true,
+      })
+      if (authError) {
+        const yaTiene = /already|registered|exists/i.test(authError.message || '')
+        throw new Error(yaTiene
+          ? 'Esta persona ya tiene acceso al portal. Si olvidó su clave, usa "Restablecer clave".'
+          : authError.message)
+      }
+      return res.status(200).json({ ok: true, userId: authData.user.id, acceso_creado: true })
+    }
+
+    // Persona nueva: cuenta + ficha
     const { data: authData, error: authError } = await supabaseAdmin.auth.admin.createUser({
-      email: String(email).trim().toLowerCase(),
+      email: emailNorm,
       password,
       email_confirm: true,
     })
