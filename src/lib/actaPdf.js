@@ -15,8 +15,10 @@ import { supabase } from './supabase'
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 const fechaCL = f => f ? String(f).slice(0, 10).split('-').reverse().join('-') : '—'
 const hhmm = h => h ? String(h).slice(0, 5) : '—'
-import { BRAND } from './brandingConfig'
-const LOGO_WSS = BRAND?.logoColor || '/assets/wss-logo-horizontal-color.png'
+import { LOGO_WSS_DATAURI, LOGO_WSS_PROP } from './logoWss'
+// Logo embebido (limpio, sin el cuadriculado de fondo del archivo original y
+// sin depender de que el navegador lo descargue antes de dibujar el PDF).
+const LOGO_WSS = LOGO_WSS_DATAURI
 // Control documental REG-DII-001. Fecha FIJA de la revisión vigente:
 // solo se cambia cuando se emite una nueva revisión del registro.
 export const REVISION_ACTA = { numero: '05', fecha: '28.12.2026' }
@@ -28,7 +30,7 @@ export function codigoActa(acta) {
 
 export function nombreArchivoActa(acta, ot, ext = 'pdf') {
   const limpio = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9-]/g, '')
-  const sufijo = acta.modo === 'manual' ? '_manual' : ''
+  const sufijo = (acta.modo === 'manual' ? '_manual' : '') + (acta.estado === 'Anulada' ? '_ANULADA' : '')
   return `REG-DII-001_Acta_${limpio(codigoActa(acta))}_${limpio(ot?.ot_numero || acta.ot_numero)}${sufijo}.${ext}`
 }
 
@@ -43,21 +45,32 @@ export function htmlActa(a, ot) {
   const ensayos = Array.isArray(a.ensayos) ? a.ensayos : []
   const listaEns = [...ENSAYOS_PDF, ...ensayos.filter(e => !ENSAYOS_PDF.includes(e))]
   const equipos = Array.isArray(a.equipos) ? a.equipos.filter(e => e && (e.nombre || e.codigo)) : []
-  const firma = (lbl, img, nombre, extra) => `
+  // La firma va como fondo "contain": se ajusta al recuadro sin deformarse
+  // ni recortarse (una <img> sin medidas fijas salía cortada en el PDF).
+  const firma = (lbl, img, nombre, lineas, cuando) => `
     <td colspan="2" style="border:1px solid #9CA3AF;padding:8px;vertical-align:top;width:50%">
       <div style="font-size:8.5px;font-weight:700;color:#475569;text-transform:uppercase">${esc(lbl)}</div>
-      <div style="height:78px;display:flex;align-items:center;justify-content:center;margin:4px 0">
-        ${img ? `<img src="${img}" style="max-height:78px;max-width:100%" />` : '<span style="color:#9CA3AF;font-size:10px">Sin firma</span>'}
-      </div>
-      <div style="border-top:1px solid #111;padding-top:3px;font-size:10.5px;text-align:center">${esc(nombre) || '&nbsp;'}</div>
-      ${extra ? `<div style="font-size:9.5px;text-align:center;color:#475569">${esc(extra)}</div>` : ''}
+      ${img
+        ? `<div style="height:80px;margin:4px 0;background:url('${img}') center / contain no-repeat"></div>`
+        : '<div style="height:80px;margin:4px 0;display:flex;align-items:center;justify-content:center;color:#9CA3AF;font-size:10px">Sin firma</div>'}
+      <div style="border-top:1px solid #111;padding-top:3px;font-size:10.5px;font-weight:700;text-align:center">${esc(nombre) || '&nbsp;'}</div>
+      ${lineas.filter(Boolean).map(l => `<div style="font-size:9.5px;text-align:center;color:#475569">${esc(l)}</div>`).join('')}
+      ${cuando ? `<div style="font-size:8.5px;text-align:center;color:#6B7280;margin-top:2px">Firmado el ${esc(new Date(cuando).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }))}</div>` : ''}
     </td>`
 
-  return `
+  const anulada = a.estado === 'Anulada' ? `
+  <div style="border:2px solid #B91C1C;background:#FEF2F2;color:#991B1B;padding:8px 10px;margin-bottom:8px;font-size:10.5px;line-height:1.5">
+    <div style="font-size:15px;font-weight:900;letter-spacing:1px">ACTA ANULADA — SIN VALIDEZ</div>
+    Motivo: ${esc(a.motivo_anulacion)}<br/>
+    Anulada por ${esc(a.anulada_por)}${a.anulada_en ? ` el ${new Date(a.anulada_en).toLocaleString('es-CL')}` : ''}${a.reemplazada_por ? ` · Reemplazada por el acta <b>${esc(a.reemplazada_por)}</b>` : ''}
+  </div>
+  <div style="position:absolute;left:0;right:0;top:330px;text-align:center;font-size:120px;font-weight:900;color:rgba(185,28,28,.14);transform:rotate(-28deg);pointer-events:none;z-index:5">ANULADA</div>` : ''
+  return `${anulada}
   <table style="width:100%;border-collapse:collapse;margin-bottom:8px">
     <tr>
       <td style="border:1px solid #9CA3AF;padding:6px 8px;width:24%;text-align:center;vertical-align:middle">
-        <img src="${LOGO_WSS}" alt="WSS" style="width:150px;height:auto;display:block;margin:0 auto" />
+        <img src="${LOGO_WSS}" alt="WSS" width="160" height="${Math.round(160 / LOGO_WSS_PROP)}"
+          style="width:160px;height:${Math.round(160 / LOGO_WSS_PROP)}px;max-width:none;max-height:none;object-fit:contain;display:block;margin:0 auto" />
       </td>
       <td style="border:1px solid #9CA3AF;padding:8px 10px;vertical-align:middle">
         <div style="font-size:17px;font-weight:900;color:#1A3A5C">ACTA DE TERRENO</div>
@@ -111,8 +124,10 @@ export function htmlActa(a, ot) {
 
     ${titulo('Firmas')}
     <tr>
-      ${firma('Cliente', a.firma_cliente_b64, a.nombre_cliente, a.cargo_cliente)}
-      ${firma('Inspector WSS', a.firma_inspector_b64, a.nombre_inspector_firma, a.sede_wss ? `Sede ${a.sede_wss}` : '')}
+      ${firma('Cliente', a.firma_cliente_b64, a.nombre_cliente,
+          [a.cargo_cliente, a.rut_cliente ? `RUT ${a.rut_cliente}` : ''], a.firma_cliente_en)}
+      ${firma('Inspector WSS', a.firma_inspector_b64, a.nombre_inspector_firma,
+          [`Inspector${a.nivel_snt_tc1a ? ` Nivel ${a.nivel_snt_tc1a} SNT-TC-1A` : ''}`, a.sede_wss ? `Sede ${a.sede_wss}` : ''], a.firma_inspector_en)}
     </tr>
   </table>
   <div style="font-size:8.5px;color:#6B7280;margin-top:6px;display:flex;justify-content:space-between">
