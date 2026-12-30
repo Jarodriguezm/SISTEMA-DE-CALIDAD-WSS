@@ -53,6 +53,23 @@ function ordenarAsignaciones(lista) {
 
 const fechaCL = f => f ? String(f).slice(0, 10).split('-').reverse().join('-') : '—'
 
+// ── RUT chileno ───────────────────────────────────────────────────────────────
+export function rutValido(r) {
+  const s = String(r || '').replace(/[^0-9kK]/g, '').toUpperCase()
+  if (s.length < 2) return false
+  const cuerpo = s.slice(0, -1), dv = s.slice(-1)
+  let suma = 0, m = 2
+  for (let i = cuerpo.length - 1; i >= 0; i--) { suma += Number(cuerpo[i]) * m; m = m === 7 ? 2 : m + 1 }
+  const esp = 11 - (suma % 11)
+  return dv === (esp === 11 ? '0' : esp === 10 ? 'K' : String(esp))
+}
+export function formatearRut(r) {
+  const s = String(r || '').replace(/[^0-9kK]/g, '').toUpperCase()
+  if (s.length < 2) return s
+  return s.slice(0, -1).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + '-' + s.slice(-1)
+}
+const horaFirma = f => f ? new Date(f).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''
+
 // ── Helpers de estilo ─────────────────────────────────────────────────────────
 const inp = {
   width: '100%', padding: '7px 10px', border: '1px solid #CBD5E1',
@@ -89,7 +106,7 @@ function G3({ children }) { return <div style={{ display: 'grid', gridTemplateCo
 function G4({ children }) { return <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: '12px 16px' }}>{children}</div> }
 
 // ── Canvas firma ──────────────────────────────────────────────────────────────
-function FirmaCanvas({ label, value, onChange }) {
+export function FirmaCanvas({ label, value, onChange }) {
   // El lienzo interno se ajusta al tamaño real en pantalla (y a la
   // densidad del celular). Antes medía 280 px fijos aunque se viera más
   // ancho: el trazo caía corrido y fuera de esa zona no dibujaba.
@@ -229,6 +246,10 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
     // Firmas
     nombre_cliente:         ot.contacto || '',
     cargo_cliente:          '',
+    rut_cliente:            '',
+    firma_cliente_modo:     'terreno',   // 'terreno' | 'remota' (link al cliente)
+    firma_cliente_en:       null,
+    firma_inspector_en:     null,
     firma_cliente_b64:      null,
     sede_wss:               ot.sede || '',
     nombre_inspector_firma: inspAsig[0] || ot.inspector || '',
@@ -251,6 +272,21 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
   function removeEquipo(i) { setForm(f => ({ ...f, equipos: f.equipos.filter((_, idx) => idx !== i) })) }
 
   async function guardar() {
+    if (form.firma_cliente_modo === 'remota') {
+      const falta = [
+        !String(form.nombre_cliente || '').trim() && 'nombre',
+        !String(form.cargo_cliente || '').trim() && 'cargo',
+        !String(form.rut_cliente || '').trim() && 'RUT',
+      ].filter(Boolean)
+      if (falta.length) {
+        setError(`Para enviar el acta a firma, completa ${falta.join(', ')} del cliente: el cliente solo confirma su nombre y firma.`)
+        return
+      }
+    }
+    if (form.rut_cliente && !rutValido(form.rut_cliente)) {
+      setError('El RUT del cliente no es válido. Revisa el número y el dígito verificador, o déjalo en blanco.')
+      return
+    }
     setGuardando(true)
     setError('')
     try {
@@ -294,6 +330,9 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
         horario_viaje_fin:      form.horario_viaje_fin || null,
         nombre_cliente:         form.nombre_cliente || null,
         cargo_cliente:          form.cargo_cliente || null,
+        rut_cliente:            form.rut_cliente ? formatearRut(form.rut_cliente) : null,
+        firma_cliente_en:       form.firma_cliente_b64 ? form.firma_cliente_en : null,
+        firma_inspector_en:     form.firma_inspector_b64 ? form.firma_inspector_en : null,
         firma_cliente_b64:      form.firma_cliente_b64 || null,
         sede_wss:               form.sede_wss,
         nombre_inspector_firma: form.nombre_inspector_firma || null,
@@ -303,16 +342,35 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
         created_by:             usuario?.email || '',
       }
 
-      let insErr = null
+      const remota = form.firma_cliente_modo === 'remota'
+      if (remota) { payload.firma_cliente_b64 = null; payload.firma_cliente_en = null }
+
+      let insErr = null, actaId = null
       for (let intento = 0; intento < 5; intento++) {
         payload.numero_acta = numero_acta
         payload.codigo_acta = `D-${numero_acta}`
-        const { error: e } = await supabase.from('actas_terreno').insert(payload)
-        if (!e) { insErr = null; break }
+        const { data: ins, error: e } = await supabase.from('actas_terreno').insert(payload).select('id').single()
+        if (!e) { insErr = null; actaId = ins?.id; break }
         if (e.code === '23505') { numero_acta++; insErr = e; continue }
+        if (e.code === 'PGRST204' || e.code === '42703') {
+          insErr = new Error('Faltan columnas nuevas en la base (RUT y hora de firma). Hay que correr sql_actas_firmas.sql en Supabase. El acta NO se emitió.')
+          break
+        }
         insErr = e; break
       }
       if (insErr) throw insErr
+
+      // Firma remota: el acta queda "Pendiente firma" y se genera el link.
+      // El PDF se genera cuando el cliente firme (así lleva las dos firmas).
+      if (remota) {
+        const { data: tk, error: eTk } = await supabase.rpc('fn_acta_solicitar_firma', { p_acta_id: String(actaId) })
+        if (eTk) {
+          onGuardada(`D-${numero_acta}`, { error: `El acta quedó emitida, pero no se pudo crear el link de firma: ${eTk.message}` })
+        } else {
+          onGuardada(`D-${numero_acta}`, { linkFirma: `${window.location.origin}/firma-acta/${tk}`, actaId })
+        }
+        return
+      }
 
       const info = await archivarActa({ ...payload, created_at: new Date().toISOString() }, ot, usuario)
       onGuardada(`D-${numero_acta}`, info)
@@ -562,15 +620,51 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
             <div style={{ fontSize: 12, fontWeight: 800, color: '#1A3A5C', marginBottom: 12, textTransform: 'uppercase', letterSpacing: '.5px' }}>
               Firma Cliente
             </div>
+            {/* Cómo firma el cliente */}
+            <div style={{ display: 'flex', gap: 6, marginBottom: 12, flexWrap: 'wrap' }}>
+              {[['terreno', '✍ Firma aquí, en terreno'], ['remota', '📨 Enviar link para que firme']].map(([v, t]) => (
+                <button key={v} type="button" onClick={() => set('firma_cliente_modo', v)}
+                  style={{ flex: '1 1 140px', padding: '7px 10px', borderRadius: 8, fontSize: 12, fontWeight: 700, cursor: 'pointer',
+                    border: `2px solid ${form.firma_cliente_modo === v ? '#1A3A5C' : '#CBD5E1'}`,
+                    background: form.firma_cliente_modo === v ? '#1A3A5C' : '#fff',
+                    color: form.firma_cliente_modo === v ? '#fff' : '#475569' }}>
+                  {t}
+                </button>
+              ))}
+            </div>
             <div style={{ marginBottom: 10 }}>
               <Lbl>Nombre</Lbl>
               <input style={inp} value={form.nombre_cliente} onChange={e => set('nombre_cliente', e.target.value)} />
             </div>
-            <div style={{ marginBottom: 12 }}>
-              <Lbl>Cargo</Lbl>
-              <input style={inp} value={form.cargo_cliente} onChange={e => set('cargo_cliente', e.target.value)} />
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 12 }}>
+              <div>
+                <Lbl>Cargo</Lbl>
+                <input style={inp} value={form.cargo_cliente} onChange={e => set('cargo_cliente', e.target.value)} />
+              </div>
+              <div>
+                <Lbl>RUT</Lbl>
+                <input style={{ ...inp, borderColor: form.rut_cliente && !rutValido(form.rut_cliente) ? '#F87171' : '#CBD5E1' }}
+                  value={form.rut_cliente} placeholder="12.345.678-9" inputMode="text"
+                  onChange={e => set('rut_cliente', e.target.value)}
+                  onBlur={() => { if (rutValido(form.rut_cliente)) set('rut_cliente', formatearRut(form.rut_cliente)) }} />
+                {form.rut_cliente && !rutValido(form.rut_cliente) && (
+                  <div style={{ fontSize: 10.5, color: '#B91C1C', marginTop: 3 }}>RUT no válido</div>
+                )}
+              </div>
             </div>
-            <FirmaCanvas label="Firma cliente" value={form.firma_cliente_b64} onChange={v => set('firma_cliente_b64', v)} />
+            {form.firma_cliente_modo === 'remota' ? (
+              <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 8, padding: '10px 12px', fontSize: 12.5, color: '#1E3A8A', lineHeight: 1.55 }}>
+                Al emitir, el acta queda <b>Pendiente firma</b> y se genera un link único para el cliente
+                (válido 7 días, de un solo uso). Lo envías por correo o WhatsApp; el cliente revisa el acta y firma desde su celular.
+                <b>Completa aquí nombre, cargo y RUT del cliente:</b> él solo confirma su nombre y firma.
+              </div>
+            ) : (
+              <>
+                <FirmaCanvas label="Firma cliente" value={form.firma_cliente_b64}
+                  onChange={v => setForm(f => ({ ...f, firma_cliente_b64: v, firma_cliente_en: v ? new Date().toISOString() : null }))} />
+                {form.firma_cliente_en && <div style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>Firmado el {horaFirma(form.firma_cliente_en)}</div>}
+              </>
+            )}
           </div>
 
           {/* Inspector */}
@@ -586,7 +680,13 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
               <Lbl>Nombre Inspector</Lbl>
               <input style={inp} value={form.nombre_inspector_firma} onChange={e => set('nombre_inspector_firma', e.target.value)} />
             </div>
-            <FirmaCanvas label="Firma inspector" value={form.firma_inspector_b64} onChange={v => set('firma_inspector_b64', v)} />
+            <div style={{ fontSize: 11.5, color: '#475569', marginBottom: 8 }}>
+              Bajo la firma se imprime: <b>Inspector{form.nivel_snt_tc1a ? ` Nivel ${form.nivel_snt_tc1a} SNT-TC-1A` : ''}{form.sede_wss ? ` · Sede ${form.sede_wss}` : ''}</b>
+              {!form.nivel_snt_tc1a && <span style={{ color: '#92400E' }}> (completa el Nivel SNT-TC-1A en la sección Inspector)</span>}
+            </div>
+            <FirmaCanvas label="Firma inspector" value={form.firma_inspector_b64}
+              onChange={v => setForm(f => ({ ...f, firma_inspector_b64: v, firma_inspector_en: v ? new Date().toISOString() : null }))} />
+            {form.firma_inspector_en && <div style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>Firmado el {horaFirma(form.firma_inspector_en)}</div>}
           </div>
         </div>
       </Seccion>
@@ -769,9 +869,320 @@ function SubirActaManual({ ot, onGuardada, onCancel }) {
 }
 
 // ── Visor de acta existente ───────────────────────────────────────────────────
-function VisorActa({ acta, archivo, archivando, onArchivar }) {
+// ── Enviar acta por correo o WhatsApp ─────────────────────────────────────────
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
+const soloDigitos = t =>String(t || '').replace(/[^0-9]/g, '')
+function telChile(t) {
+  const d = soloDigitos(t)
+  if (!d) return ''
+  if (d.length === 9 && d.startsWith('9')) return '56' + d       // 9XXXXXXXX → 569XXXXXXXX
+  if (d.length === 8) return '569' + d                             // XXXXXXXX → 569XXXXXXXX
+  return d
+}
+const correoValido = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || '').trim())
+
+async function blobABase64(blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  let bin = ''
+  for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192))
+  return btoa(bin)
+}
+
+function ModalEnviarActa({ acta, ot, archivo, onClose, linkFirma = null }) {
+  const { usuario } = useAuth()
+  const cod = codigoActa(acta)
+  // Con linkFirma la ventana envía el link para que el cliente firme
+  const esFirma = !!linkFirma
+  const url = esFirma ? linkFirma : (archivo?.drive_url || '')
+  const [dest, setDest] = useState(null)           // [{clave, rol, nombre, email, tel, sel}]
+  const [enviando, setEnviando] = useState(false)
+  const [resultado, setResultado] = useState(null) // {ok, texto}
+  const [historial, setHistorial] = useState([])
+
+  useEffect(() => {
+    let vivo = true
+    ;(async () => {
+      const inspectores = listaTexto(acta.inspectores_nombres)
+      const nombres = [...new Set([ot.supervisor, ...inspectores].filter(Boolean))]
+      const { data: us } = nombres.length
+        ? await supabase.from('v_usuarios_portal').select('nombre_completo,email,telefono_whatsapp').in('nombre_completo', nombres)
+        : { data: [] }
+      const buscar = n => (us || []).find(u => u.nombre_completo === n) || {}
+      const lista = [
+        { clave: 'cliente', rol: 'Cliente', nombre: acta.nombre_cliente || ot.contacto || ot.cliente || 'Cliente',
+          email: ot.email_cliente || '', tel: ot.telefono_cliente || '', sel: true },
+      ]
+      if (ot.supervisor) {
+        const s = buscar(ot.supervisor)
+        lista.push({ clave: 'sup', rol: 'Supervisor', nombre: ot.supervisor, email: s.email || '', tel: s.telefono_whatsapp || '', sel: !esFirma })
+      }
+      inspectores.forEach((n, i) => {
+        const u = buscar(n)
+        lista.push({ clave: 'insp' + i, rol: 'Inspector', nombre: n, email: u.email || '', tel: u.telefono_whatsapp || '', sel: !esFirma })
+      })
+      const { data: h } = await supabase.from('actas_envios').select('medio,destinatario,rol_dest,contacto,enviado_por,created_at')
+        .eq('acta_id', String(acta.id)).order('created_at', { ascending: false })
+      if (vivo) { setDest(lista); setHistorial(h || []) }
+    })()
+    return () => { vivo = false }
+  }, [acta.id])
+
+  const cambiar = (clave, k, v) => setDest(d => d.map(x => x.clave === clave ? { ...x, [k]: v } : x))
+
+  async function registrar(filas) {
+    const { error } = await supabase.from('actas_envios').insert(filas.map(f => ({
+      acta_id: String(acta.id), codigo_acta: cod, ot_numero: ot.ot_numero, pdf_url: url || null, ...f,
+    })))
+    if (error) console.warn('[acta] envío no registrado:', error.message)
+  }
+
+  const fechaTxt = acta.fecha_inspeccion_fin && acta.fecha_inspeccion_fin !== acta.fecha_inspeccion
+    ? `${fechaCL(acta.fecha_inspeccion)} al ${fechaCL(acta.fecha_inspeccion_fin)}` : fechaCL(acta.fecha_inspeccion)
+
+  function mensajeWA(d) {
+    if (esFirma) {
+      return `Hola ${d.nombre.split(' ')[0]}, junto con saludar le enviamos el Acta de Terreno N° ${cod} ` +
+        `de la OT ${ot.ot_numero} · ${ot.cliente || acta.solicitante || ''} (inspección del ${fechaTxt}) para su revisión y firma.\n\n` +
+        `Puede revisarla y firmarla desde su celular aquí:\n${url}\n\nEl link es personal y vence en 7 días.\n\n` +
+        `World Survey Services S.A. · División Inspección Industrial`
+    }
+    return `Hola ${d.nombre.split(' ')[0]}, junto con saludar le enviamos el Acta de Terreno N° ${cod} ` +
+      `(REG-DII-001) de la OT ${ot.ot_numero} · ${ot.cliente || acta.solicitante || ''}, inspección del ${fechaTxt}.\n\n` +
+      (url ? `Puede verla y descargarla aquí:\n${url}\n\n` : '') +
+      `World Survey Services S.A. · División Inspección Industrial`
+  }
+
+  async function enviarCorreo() {
+    const sel = dest.filter(d => d.sel)
+    const sinCorreo = sel.filter(d => !correoValido(d.email))
+    if (!sel.length) { setResultado({ ok: false, texto: 'Marca al menos un destinatario' }); return }
+    if (sinCorreo.length) { setResultado({ ok: false, texto: `Falta un correo válido para: ${sinCorreo.map(d => d.nombre).join(', ')}` }); return }
+    setEnviando(true); setResultado(null)
+    try {
+      // El cliente va en "Para"; el equipo WSS en copia
+      const cliente = sel.filter(d => d.clave === 'cliente').map(d => d.email.trim())
+      const internos = sel.filter(d => d.clave !== 'cliente').map(d => d.email.trim())
+      const to = cliente.length ? cliente : internos
+      const cc = cliente.length ? internos : []
+
+      let adjuntos = []
+      // Acta escaneada: se envía el enlace a su archivo (no se rearma un PDF digital).
+      // Link de firma: sin adjunto (el PDF final sale cuando el cliente firme).
+      if (acta.modo !== 'manual' && !esFirma) try {
+        const blob = await generarPdfActa(acta, ot)
+        if (blob.size < 3.2 * 1024 * 1024) {
+          adjuntos = [{ filename: nombreArchivoActa(acta, ot), content_base64: await blobABase64(blob), mime_type: 'application/pdf' }]
+        }
+      } catch (e) { console.warn('[acta] PDF para adjuntar:', e.message) }
+
+      const html = `
+<div style="font-family:Arial,sans-serif;max-width:620px;color:#1E293B">
+  <div style="background:#1A3A5C;color:#fff;padding:14px 18px;border-radius:8px 8px 0 0">
+    <div style="font-size:16px;font-weight:bold">Acta de Terreno N° ${esc(cod)}</div>
+    <div style="font-size:12px;opacity:.85">REG-DII-001 · World Survey Services S.A. · División Inspección Industrial</div>
+  </div>
+  <div style="border:1px solid #E2E8F0;border-top:none;padding:18px;border-radius:0 0 8px 8px">
+    <p style="margin:0 0 14px">${esFirma
+      ? 'Estimado(a), junto con saludar le enviamos el acta de terreno de la inspección realizada para su <b>revisión y firma</b>. Puede firmarla desde su celular o computador, sin crear cuenta.'
+      : 'Estimado(a), junto con saludar adjuntamos el acta de terreno de la inspección realizada.'}</p>
+    <table style="border-collapse:collapse;font-size:13px;width:100%">
+      <tr><td style="padding:5px 8px;color:#64748B;width:160px">Orden de trabajo</td><td style="padding:5px 8px"><b>${esc(ot.ot_numero)}</b></td></tr>
+      <tr><td style="padding:5px 8px;color:#64748B">Cliente</td><td style="padding:5px 8px">${esc(ot.cliente || acta.solicitante || '')}</td></tr>
+      <tr><td style="padding:5px 8px;color:#64748B">Fecha de inspección</td><td style="padding:5px 8px">${esc(fechaTxt)}</td></tr>
+      <tr><td style="padding:5px 8px;color:#64748B">Inspector(es)</td><td style="padding:5px 8px">${esc(acta.inspectores_nombres || '')}</td></tr>
+      ${Array.isArray(acta.ensayos) && acta.ensayos.length ? `<tr><td style="padding:5px 8px;color:#64748B">Ensayos</td><td style="padding:5px 8px">${esc(acta.ensayos.join(', '))}</td></tr>` : ''}
+    </table>
+    ${url ? `<p style="margin:18px 0"><a href="${url}" style="background:${esFirma ? '#16A34A' : '#185FA5'};color:#fff;text-decoration:none;padding:12px 20px;border-radius:6px;font-weight:bold;display:inline-block">${esFirma ? '✍ Revisar y firmar el acta' : 'Ver acta (PDF)'}</a></p>` : ''}
+    ${esFirma ? '<p style="font-size:12px;color:#64748B">El link es personal, de un solo uso y vence en 7 días.</p>' : ''}
+    <p style="font-size:12px;color:#64748B;margin:14px 0 0">${adjuntos.length ? 'El acta va adjunta en PDF. ' : ''}Este correo fue enviado desde el Sistema de Calidad WSS${usuario?.email ? ` por ${esc(usuario.email)}` : ''}.</p>
+  </div>
+</div>`
+
+      const { data: r, error: e } = await supabase.functions.invoke('enviar-email', {
+        body: { to, cc, subject: `[WSS] ${esFirma ? 'Firma requerida: ' : ''}Acta de terreno ${cod} · OT ${ot.ot_numero} · ${ot.cliente || ''}`, html, adjuntos },
+      })
+      if (e) throw e
+      if (r?.ok === false) throw new Error(r.error || 'Envío rechazado')
+
+      await registrar(sel.map(d => ({ medio: 'correo', destinatario: d.nombre, rol_dest: d.rol.toLowerCase(), contacto: d.email.trim() })))
+      setResultado({ ok: true, texto: `Correo enviado a ${sel.length} destinatario(s)${adjuntos.length ? ' con el PDF adjunto' : ' con el enlace al PDF'}.` })
+      setHistorial(h => [...sel.map(d => ({ medio: 'correo', destinatario: d.nombre, contacto: d.email, enviado_por: usuario?.email, created_at: new Date().toISOString() })), ...h])
+    } catch (e) {
+      setResultado({ ok: false, texto: e.message || 'No se pudo enviar el correo' })
+    } finally { setEnviando(false) }
+  }
+
+  async function abrirWA(d) {
+    const num = telChile(d.tel)
+    if (num.length < 10) { setResultado({ ok: false, texto: `Falta un teléfono válido para ${d.nombre}` }); return }
+    window.open(`https://wa.me/${num}?text=${encodeURIComponent(mensajeWA(d))}`, '_blank', 'noopener')
+    await registrar([{ medio: 'whatsapp', destinatario: d.nombre, rol_dest: d.rol.toLowerCase(), contacto: '+' + num }])
+    setHistorial(h => [{ medio: 'whatsapp', destinatario: d.nombre, contacto: '+' + num, enviado_por: usuario?.email, created_at: new Date().toISOString() }, ...h])
+  }
+
   return (
-    <div className="card" style={{ borderLeft: '4px solid var(--verde)', marginBottom: 14 }}>
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,.55)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 12 }}
+      onClick={e => { if (e.target === e.currentTarget && !enviando) onClose() }}>
+      <div style={{ background: '#fff', borderRadius: 12, padding: 20, width: '100%', maxWidth: 680, maxHeight: '92vh', overflowY: 'auto', boxShadow: '0 20px 50px rgba(0,0,0,.3)' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+          <h3 style={{ margin: 0, color: '#1A3A5C' }}>{esFirma ? `📨 Enviar link de firma · acta ${cod}` : `📤 Enviar acta ${cod}`}</h3>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} disabled={enviando}>✕</button>
+        </div>
+        <p style={{ fontSize: 12.5, color: '#64748B', margin: '0 0 14px' }}>
+          OT {ot.ot_numero} · {ot.cliente}. Revisa los datos de contacto: puedes corregirlos antes de enviar.
+          {!url && <><br /><b style={{ color: '#92400E' }}>Esta acta aún no tiene PDF en Drive: el correo lo lleva adjunto, pero WhatsApp no tendrá enlace.</b></>}
+          {esFirma && (
+            <span style={{ display: 'block', marginTop: 8, background: '#F0FDF4', border: '1px solid #86EFAC', borderRadius: 8, padding: '8px 10px', color: '#166534' }}>
+              Link de firma: <a href={url} target="_blank" rel="noreferrer" style={{ wordBreak: 'break-all' }}>{url}</a>
+              <button type="button" className="btn btn-ghost btn-sm" style={{ marginLeft: 6 }}
+                onClick={() => navigator.clipboard?.writeText(url)}>📋 Copiar</button>
+            </span>
+          )}
+        </p>
+
+        {resultado && (
+          <div style={{ background: resultado.ok ? '#DCFCE7' : '#FEE2E2', border: `1px solid ${resultado.ok ? '#86EFAC' : '#FCA5A5'}`, color: resultado.ok ? '#166534' : '#991B1B', borderRadius: 8, padding: '8px 12px', fontSize: 13, marginBottom: 12 }}>
+            {resultado.ok ? '✅' : '⚠️'} {resultado.texto}
+          </div>
+        )}
+
+        {!dest ? <div style={{ padding: 20, textAlign: 'center', color: '#94A3B8' }}>Cargando contactos…</div> : (
+          <div style={{ display: 'grid', gap: 10 }}>
+            {dest.map(d => (
+              <div key={d.clave} style={{ border: '1px solid #E2E8F0', borderRadius: 8, padding: '10px 12px', background: d.sel ? '#F8FAFC' : '#fff' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 700, color: '#1A3A5C', marginBottom: 8, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={d.sel} onChange={e => cambiar(d.clave, 'sel', e.target.checked)} style={{ width: 'auto' }} />
+                  <span className="badge" style={{ background: d.clave === 'cliente' ? '#DBEAFE' : '#F1F5F9', color: '#1E3A8A', fontSize: 10 }}>{d.rol}</span>
+                  {d.nombre}
+                </label>
+                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1.4fr) minmax(0,1fr) auto', gap: 8, alignItems: 'center' }}>
+                  <input style={{ ...inp, borderColor: d.email && !correoValido(d.email) ? '#FCA5A5' : '#CBD5E1' }} value={d.email}
+                    placeholder="correo@empresa.cl" onChange={e => cambiar(d.clave, 'email', e.target.value)} />
+                  <input style={inp} value={d.tel} placeholder="+56 9 ..." onChange={e => cambiar(d.clave, 'tel', e.target.value)} />
+                  <button type="button" className="btn btn-sm" onClick={() => abrirWA(d)} disabled={!d.tel}
+                    style={{ background: '#25D366', color: '#fff', whiteSpace: 'nowrap' }}>WhatsApp</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginTop: 16, flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 11.5, color: '#64748B' }}>El correo va al cliente con copia al equipo WSS marcado, con el PDF adjunto.</span>
+          <button type="button" className="btn btn-primary" onClick={enviarCorreo} disabled={enviando || !dest}>
+            {enviando ? 'Enviando…' : '✉️ Enviar por correo a los marcados'}
+          </button>
+        </div>
+
+        {historial.length > 0 && (
+          <details style={{ marginTop: 16 }}>
+            <summary style={{ cursor: 'pointer', fontSize: 12, fontWeight: 700, color: '#64748B' }}>Envíos registrados ({historial.length})</summary>
+            <div style={{ fontSize: 12, color: '#475569', marginTop: 8, display: 'grid', gap: 4 }}>
+              {historial.map((h, i) => (
+                <div key={i}>{new Date(h.created_at).toLocaleString('es-CL')} · {h.medio === 'correo' ? '✉️' : '💬'} {h.destinatario} ({h.contacto}) · por {h.enviado_por}</div>
+              ))}
+            </div>
+          </details>
+        )}
+      </div>
+    </div>
+  )
+}
+
+// ── Anular acta (no se borra: queda con motivo e historial) ───────────────────
+function ModalAnularActa({ acta, actas, onClose, onDone }) {
+  const [motivo, setMotivo] = useState('')
+  const [reemp, setReemp] = useState('')
+  const [enviando, setEnviando] = useState(false)
+  const [error, setError] = useState('')
+  const cod = codigoActa(acta)
+  const candidatas = actas.filter(a => a.id !== acta.id && a.estado !== 'Anulada')
+
+  async function confirmar() {
+    if (motivo.trim().length < 10) { setError('Escribe el motivo (mínimo 10 caracteres)'); return }
+    setEnviando(true); setError('')
+    const { error: e } = await supabase.rpc('fn_acta_anular', {
+      p_id: String(acta.id), p_motivo: motivo.trim(), p_reemplazada_por: reemp || null,
+    })
+    setEnviando(false)
+    if (e) { setError(e.message); return }
+    onDone()
+  }
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,.55)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
+      onClick={e => { if (e.target === e.currentTarget && !enviando) onClose() }}>
+      <div style={{ background: '#fff', borderRadius: 12, padding: 22, width: '100%', maxWidth: 520, boxShadow: '0 20px 50px rgba(0,0,0,.3)' }}>
+        <h3 style={{ margin: '0 0 6px', color: '#991B1B' }}>Anular acta {cod}</h3>
+        <p style={{ fontSize: 13, color: '#475569', margin: '0 0 14px', lineHeight: 1.55 }}>
+          El acta <b>no se borra</b> y su número no se reutiliza. Queda marcada como <b>ANULADA</b>,
+          con el motivo, quién la anuló y cuándo. Su PDF en Drive se reemplaza por uno con la marca de anulada.
+        </p>
+        {error && <div style={{ background: '#FEE2E2', border: '1px solid #FCA5A5', borderRadius: 8, padding: '8px 12px', fontSize: 13, color: '#991B1B', marginBottom: 12 }}>⚠️ {error}</div>}
+        <Lbl>Motivo de la anulación *</Lbl>
+        <textarea style={{ ...inp, minHeight: 80, resize: 'vertical' }} value={motivo} onChange={e => setMotivo(e.target.value)}
+          placeholder="Ej: Normas de evaluación y ejecución mal registradas (fuera del alcance OI-377). Se reemplaza por acta corregida." />
+        <div style={{ height: 12 }} />
+        <Lbl>Reemplazada por (opcional)</Lbl>
+        <select style={inp} value={reemp} onChange={e => setReemp(e.target.value)}>
+          <option value="">— Sin acta de reemplazo —</option>
+          {candidatas.map(a => <option key={a.id} value={codigoActa(a)}>{codigoActa(a)} · {fechaCL(a.fecha_inspeccion)}</option>)}
+        </select>
+        {candidatas.length === 0 && (
+          <div style={{ fontSize: 12, color: '#92400E', marginTop: 6 }}>
+            Si vas a emitir un acta corregida, emítela primero: así puedes dejarla indicada aquí como reemplazo.
+          </div>
+        )}
+        <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 18 }}>
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={enviando}>Cancelar</button>
+          <button type="button" className="btn" onClick={confirmar} disabled={enviando || motivo.trim().length < 10}
+            style={{ background: '#B91C1C', color: '#fff', minWidth: 140 }}>
+            {enviando ? 'Anulando…' : `Anular ${cod}`}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function VisorActa({ acta, archivo, archivando, onArchivar, puedeAnular, onAnular, reemplazaA, onEnviar, onSolicitarFirma }) {
+  const anulada = acta.estado === 'Anulada'
+  const pendienteFirma = acta.estado === 'Pendiente firma'
+  // Firmada a distancia después de generado el último PDF: hay que regenerarlo
+  const pdfSinFirmaCliente = acta.firma_remota && acta.firma_cliente_en
+    && (!archivo || new Date(archivo.created_at || 0) < new Date(acta.firma_cliente_en))
+  return (
+    <div className="card" style={{ borderLeft: `4px solid ${anulada ? '#B91C1C' : 'var(--verde)'}`, marginBottom: 14, opacity: anulada ? 0.92 : 1 }}>
+      {anulada && (
+        <div style={{ background: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: 8, padding: '9px 12px', fontSize: 12.5, color: '#991B1B', marginBottom: 12, lineHeight: 1.55 }}>
+          <b>ACTA ANULADA</b> · {acta.motivo_anulacion}
+          <br />Por {acta.anulada_por || '—'}{acta.anulada_en ? ` el ${new Date(acta.anulada_en).toLocaleString('es-CL')}` : ''}
+          {acta.reemplazada_por && <> · Reemplazada por <b>{acta.reemplazada_por}</b></>}
+        </div>
+      )}
+      {pendienteFirma && (
+        <div style={{ background: '#FFFBEB', border: '1px solid #FCD34D', borderRadius: 8, padding: '9px 12px', fontSize: 12.5, color: '#92400E', marginBottom: 12, display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+          <span>
+            ✍ <b>Pendiente firma del cliente.</b>
+            {acta.firma_solicitada_en && ` Link enviado el ${new Date(acta.firma_solicitada_en).toLocaleString('es-CL')}`}
+            {acta.firma_token_expira && ` · vence el ${fechaCL(acta.firma_token_expira)}`}
+          </span>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={onSolicitarFirma}>📨 Reenviar link de firma</button>
+        </div>
+      )}
+      {pdfSinFirmaCliente && (
+        <div style={{ background: '#F0FDF4', border: '1px solid #86EFAC', borderRadius: 8, padding: '9px 12px', fontSize: 12.5, color: '#166534', marginBottom: 12, display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+          <span>✅ <b>{acta.nombre_cliente || 'El cliente'}</b> firmó el {new Date(acta.firma_cliente_en).toLocaleString('es-CL')}. Falta generar el PDF con su firma.</span>
+          <button type="button" className="btn btn-primary btn-sm" onClick={onArchivar} disabled={archivando}>
+            {archivando ? 'Generando…' : '📄 Generar PDF con la firma del cliente'}
+          </button>
+        </div>
+      )}
+      {reemplazaA?.length > 0 && (
+        <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 8, padding: '7px 12px', fontSize: 12.5, color: '#1E3A8A', marginBottom: 12 }}>
+          Esta acta reemplaza a: <b>{reemplazaA.join(', ')}</b>
+        </div>
+      )}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
         <div>
           <span style={{ fontFamily: 'monospace', fontWeight: 900, fontSize: 16, color: '#1A3A5C' }}>
@@ -780,7 +1191,7 @@ function VisorActa({ acta, archivo, archivando, onArchivar }) {
           {acta.modo === 'manual' && (
             <span className="badge badge-amber" style={{ marginLeft: 10 }}>Manual</span>
           )}
-          <span className="badge badge-green" style={{ marginLeft: 8 }}>{acta.estado}</span>
+          <span className={`badge ${anulada ? 'badge-red' : 'badge-green'}`} style={{ marginLeft: 8, ...(anulada ? { background: '#FEE2E2', color: '#991B1B' } : {}) }}>{acta.estado}</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           <span style={{ fontSize: 12, color: '#64748B' }}>
@@ -788,13 +1199,36 @@ function VisorActa({ acta, archivo, archivando, onArchivar }) {
             {acta.created_at && ` · Emitida ${new Date(acta.created_at).toLocaleString('es-CL')}`}
           </span>
           {archivo ? (
-            <a href={archivo.drive_url} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm"
-              title={archivo.nombre_archivo}>📄 Ver PDF</a>
+            <>
+              <a href={archivo.drive_url} target="_blank" rel="noreferrer" className="btn btn-secondary btn-sm"
+                title={archivo.nombre_archivo}>📄 Ver PDF</a>
+              {acta.modo !== 'manual' && (
+                <button type="button" className="btn btn-ghost btn-sm" disabled={archivando}
+                  title="Vuelve a generar el PDF con el formato vigente. Mismo N° y mismo contenido."
+                  onClick={() => {
+                    if (window.confirm(`Se generará de nuevo el PDF del acta ${codigoActa(acta)} con el formato vigente.\n\nEl número y el contenido NO cambian. El PDF anterior queda en Drive: bórralo a mano si ya no sirve.\n\n¿Continuar?`)) onArchivar()
+                  }}>
+                  {archivando ? 'Generando…' : '🔄 Regenerar PDF'}
+                </button>
+              )}
+            </>
           ) : acta.modo !== 'manual' ? (
             <button type="button" className="btn btn-secondary btn-sm" onClick={onArchivar} disabled={archivando}>
               {archivando ? 'Generando…' : '📄 Generar PDF y guardar en Drive'}
             </button>
           ) : null}
+          {/* Acta digital sin firma del cliente: se le puede pedir a distancia */}
+          {!anulada && !pendienteFirma && acta.modo !== 'manual' && !acta.firma_cliente_b64 && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onSolicitarFirma}
+              title="Genera un link para que el cliente revise y firme el acta desde su celular">✍ Pedir firma al cliente</button>
+          )}
+          {!anulada && !pendienteFirma && (
+            <button type="button" className="btn btn-primary btn-sm" onClick={onEnviar}>📤 Enviar</button>
+          )}
+          {puedeAnular && !anulada && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={onAnular}
+              style={{ color: '#B91C1C', borderColor: '#FCA5A5' }}>⛔ Anular</button>
+          )}
         </div>
       </div>
 
@@ -819,7 +1253,7 @@ function VisorActa({ acta, archivo, archivando, onArchivar }) {
           {acta.horario_terreno_inicio && acta.horario_terreno_fin &&
             <Fila label="Terreno" valor={`${acta.horario_terreno_inicio} – ${acta.horario_terreno_fin}`} />}
           {acta.nombre_inspector_firma && <Fila label="Firma inspector"    valor={acta.nombre_inspector_firma} />}
-          {acta.nombre_cliente       && <Fila label="Firma cliente"        valor={`${acta.nombre_cliente}${acta.cargo_cliente ? ` · ${acta.cargo_cliente}` : ''}`} />}
+          {acta.nombre_cliente       && <Fila label="Firma cliente"        valor={`${acta.nombre_cliente}${acta.cargo_cliente ? ` · ${acta.cargo_cliente}` : ''}${acta.rut_cliente ? ` · RUT ${acta.rut_cliente}` : ''}`} />}
         </div>
       )}
 
@@ -885,6 +1319,32 @@ export default function TabActa({ ot, asignaciones = [], onActaCreada }) {
   const { usuario } = useAuth()
   const [archivos, setArchivos] = useState([])        // documentos_ot tipo 'acta'
   const [archivando, setArchivando] = useState(null)  // id del acta que se está archivando
+  const [anulando, setAnulando] = useState(null)      // acta en el modal de anulación
+  const [enviandoActa, setEnviandoActa] = useState(null) // acta en el modal de envío
+  const [linkFirmaModal, setLinkFirmaModal] = useState(null) // link de firma remota a enviar
+
+  // Pide (o renueva) el link de firma del cliente y abre la ventana de envío
+  async function solicitarFirma(acta) {
+    const { data: tk, error } = await supabase.rpc('fn_acta_solicitar_firma', { p_acta_id: String(acta.id) })
+    if (error) { alert(`No se pudo crear el link de firma: ${error.message}`); return }
+    setLinkFirmaModal(`${window.location.origin}/firma-acta/${tk}`)
+    setEnviandoActa({ ...acta, estado: 'Pendiente firma' })
+    cargarActas()
+  }
+  const puedeAnular = ['SUPERVISOR', 'ADMIN', 'ADMINISTRADOR'].includes((usuario?.rol || '').toUpperCase())
+
+  // Tras anular: se relee el acta y se sube su PDF con la marca ANULADA
+  async function trasAnular(acta) {
+    setAnulando(null)
+    const { data: fila } = await supabase.from('actas_terreno').select('*').eq('id', acta.id).maybeSingle()
+    if (fila && fila.modo !== 'manual') {
+      setArchivando(fila.id)
+      const info = await archivarActa(fila, ot, usuario)
+      setArchivando(null)
+      if (info.error) alert(`El acta quedó anulada, pero no se pudo subir el PDF con la marca: ${info.error}`)
+    }
+    cargarActas(); onActaCreada && onActaCreada()
+  }
 
   useEffect(() => { cargarActas() }, [ot.ot_numero])
 
@@ -942,7 +1402,18 @@ export default function TabActa({ ot, asignaciones = [], onActaCreada }) {
         <div style={{ fontSize: 52, marginBottom: 16 }}>✅</div>
         <h2 style={{ color: '#1A3A5C', marginBottom: 8 }}>Acta N° {exito.numero} emitida</h2>
         <p style={{ color: '#64748B', marginBottom: 16 }}>Registrada correctamente para la OT {ot.ot_numero}</p>
-        {exito.url ? (
+        {exito.linkFirma ? (
+          <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 10, padding: '12px 16px', margin: '0 auto 22px', maxWidth: 560, fontSize: 13, color: '#1E3A8A' }}>
+            El acta quedó <b>Pendiente firma del cliente</b>. Envíale el link para que la revise y firme;
+            cuando firme, se genera el PDF con ambas firmas.
+            <div style={{ marginTop: 10 }}>
+              <button className="btn btn-primary" onClick={() => {
+                const a = actas.find(x => codigoActa(x) === exito.numero)
+                setExito(null); if (a) { setLinkFirmaModal(exito.linkFirma); setEnviandoActa(a) }
+              }}>📨 Enviar link de firma al cliente</button>
+            </div>
+          </div>
+        ) : exito.url ? (
           <div style={{ marginBottom: 22 }}>
             <div style={{ fontSize: 13, color: '#166534', marginBottom: 10 }}>
               {exito.enDrive ? '📁 Guardada en la carpeta Drive de la OT (08 · Acta)' : '💾 Guardada en el portal (la OT no tiene carpeta Drive vinculada para el Acta)'}
@@ -956,7 +1427,15 @@ export default function TabActa({ ot, asignaciones = [], onActaCreada }) {
             <br />Desde la lista puedes usar <b>“📄 Generar PDF”</b> para reintentar.
           </div>
         ) : null}
-        <button className="btn btn-primary" onClick={() => setExito(null)}>Ver actas</button>
+        <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+          {actas.some(a => codigoActa(a) === exito.numero) && (
+            <button className="btn btn-primary" onClick={() => {
+              const a = actas.find(x => codigoActa(x) === exito.numero)
+              setExito(null); setEnviandoActa(a)
+            }}>📤 Enviar al cliente, supervisor e inspector</button>
+          )}
+          <button className="btn btn-secondary" onClick={() => setExito(null)}>Ver actas</button>
+        </div>
       </div>
     )
   }
@@ -1028,8 +1507,20 @@ export default function TabActa({ ot, asignaciones = [], onActaCreada }) {
           </div>
           {actas.map(a => (
             <VisorActa key={a.id} acta={a} archivo={archivoDe(a)}
-              archivando={archivando === a.id} onArchivar={() => reArchivar(a)} />
+              archivando={archivando === a.id} onArchivar={() => reArchivar(a)}
+              puedeAnular={puedeAnular} onAnular={() => setAnulando(a)}
+              onEnviar={() => { setLinkFirmaModal(null); setEnviandoActa(a) }}
+              onSolicitarFirma={() => solicitarFirma(a)}
+              reemplazaA={actas.filter(x => x.reemplazada_por === codigoActa(a)).map(codigoActa)} />
           ))}
+          {enviandoActa && (
+            <ModalEnviarActa acta={enviandoActa} ot={ot} archivo={archivoDe(enviandoActa)} linkFirma={linkFirmaModal}
+              onClose={() => { setEnviandoActa(null); setLinkFirmaModal(null) }} />
+          )}
+          {anulando && (
+            <ModalAnularActa acta={anulando} actas={actas}
+              onClose={() => setAnulando(null)} onDone={() => trasAnular(anulando)} />
+          )}
         </div>
       )}
     </div>
