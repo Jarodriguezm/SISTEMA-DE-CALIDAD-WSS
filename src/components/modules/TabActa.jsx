@@ -54,7 +54,7 @@ function ordenarAsignaciones(lista) {
 const fechaCL = f => f ? String(f).slice(0, 10).split('-').reverse().join('-') : '—'
 
 // ── RUT chileno ───────────────────────────────────────────────────────────────
-function rutValido(r) {
+export function rutValido(r) {
   const s = String(r || '').replace(/[^0-9kK]/g, '').toUpperCase()
   if (s.length < 2) return false
   const cuerpo = s.slice(0, -1), dv = s.slice(-1)
@@ -63,7 +63,7 @@ function rutValido(r) {
   const esp = 11 - (suma % 11)
   return dv === (esp === 11 ? '0' : esp === 10 ? 'K' : String(esp))
 }
-function formatearRut(r) {
+export function formatearRut(r) {
   const s = String(r || '').replace(/[^0-9kK]/g, '').toUpperCase()
   if (s.length < 2) return s
   return s.slice(0, -1).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + '-' + s.slice(-1)
@@ -106,7 +106,7 @@ function G3({ children }) { return <div style={{ display: 'grid', gridTemplateCo
 function G4({ children }) { return <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: '12px 16px' }}>{children}</div> }
 
 // ── Canvas firma ──────────────────────────────────────────────────────────────
-function FirmaCanvas({ label, value, onChange }) {
+export function FirmaCanvas({ label, value, onChange }) {
   // El lienzo interno se ajusta al tamaño real en pantalla (y a la
   // densidad del celular). Antes medía 280 px fijos aunque se viera más
   // ancho: el trazo caía corrido y fuera de esa zona no dibujaba.
@@ -247,6 +247,7 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
     nombre_cliente:         ot.contacto || '',
     cargo_cliente:          '',
     rut_cliente:            '',
+    firma_cliente_modo:     'terreno',   // 'terreno' | 'remota' (link al cliente)
     firma_cliente_en:       null,
     firma_inspector_en:     null,
     firma_cliente_b64:      null,
@@ -271,6 +272,17 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
   function removeEquipo(i) { setForm(f => ({ ...f, equipos: f.equipos.filter((_, idx) => idx !== i) })) }
 
   async function guardar() {
+    if (form.firma_cliente_modo === 'remota') {
+      const falta = [
+        !String(form.nombre_cliente || '').trim() && 'nombre',
+        !String(form.cargo_cliente || '').trim() && 'cargo',
+        !String(form.rut_cliente || '').trim() && 'RUT',
+      ].filter(Boolean)
+      if (falta.length) {
+        setError(`Para enviar el acta a firma, completa ${falta.join(', ')} del cliente: el cliente solo confirma su nombre y firma.`)
+        return
+      }
+    }
     if (form.rut_cliente && !rutValido(form.rut_cliente)) {
       setError('El RUT del cliente no es válido. Revisa el número y el dígito verificador, o déjalo en blanco.')
       return
@@ -330,12 +342,15 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
         created_by:             usuario?.email || '',
       }
 
-      let insErr = null
+      const remota = form.firma_cliente_modo === 'remota'
+      if (remota) { payload.firma_cliente_b64 = null; payload.firma_cliente_en = null }
+
+      let insErr = null, actaId = null
       for (let intento = 0; intento < 5; intento++) {
         payload.numero_acta = numero_acta
         payload.codigo_acta = `D-${numero_acta}`
-        const { error: e } = await supabase.from('actas_terreno').insert(payload)
-        if (!e) { insErr = null; break }
+        const { data: ins, error: e } = await supabase.from('actas_terreno').insert(payload).select('id').single()
+        if (!e) { insErr = null; actaId = ins?.id; break }
         if (e.code === '23505') { numero_acta++; insErr = e; continue }
         if (e.code === 'PGRST204' || e.code === '42703') {
           insErr = new Error('Faltan columnas nuevas en la base (RUT y hora de firma). Hay que correr sql_actas_firmas.sql en Supabase. El acta NO se emitió.')
@@ -344,6 +359,18 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
         insErr = e; break
       }
       if (insErr) throw insErr
+
+      // Firma remota: el acta queda "Pendiente firma" y se genera el link.
+      // El PDF se genera cuando el cliente firme (así lleva las dos firmas).
+      if (remota) {
+        const { data: tk, error: eTk } = await supabase.rpc('fn_acta_solicitar_firma', { p_acta_id: String(actaId) })
+        if (eTk) {
+          onGuardada(`D-${numero_acta}`, { error: `El acta quedó emitida, pero no se pudo crear el link de firma: ${eTk.message}` })
+        } else {
+          onGuardada(`D-${numero_acta}`, { linkFirma: `${window.location.origin}/firma-acta/${tk}`, actaId })
+        }
+        return
+      }
 
       const info = await archivarActa({ ...payload, created_at: new Date().toISOString() }, ot, usuario)
       onGuardada(`D-${numero_acta}`, info)
@@ -593,6 +620,18 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
             <div style={{ fontSize: 12, fontWeight: 800, color: '#1A3A5C', marginBottom: 12, textTransform: 'uppercase', letterSpacing: '.5px' }}>
               Firma Cliente
             </div>
+            {/* Cómo firma el cliente */}
+            <div style={{ display: 'flex', gap: 6, marginBottom: 12, flexWrap: 'wrap' }}>
+              {[['terreno', '✍ Firma aquí, en terreno'], ['remota', '📨 Enviar link para que firme']].map(([v, t]) => (
+                <button key={v} type="button" onClick={() => set('firma_cliente_modo', v)}
+                  style={{ flex: '1 1 140px', padding: '7px 10px', borderRadius: 8, fontSize: 12, fontWeight: 700, cursor: 'pointer',
+                    border: `2px solid ${form.firma_cliente_modo === v ? '#1A3A5C' : '#CBD5E1'}`,
+                    background: form.firma_cliente_modo === v ? '#1A3A5C' : '#fff',
+                    color: form.firma_cliente_modo === v ? '#fff' : '#475569' }}>
+                  {t}
+                </button>
+              ))}
+            </div>
             <div style={{ marginBottom: 10 }}>
               <Lbl>Nombre</Lbl>
               <input style={inp} value={form.nombre_cliente} onChange={e => set('nombre_cliente', e.target.value)} />
@@ -613,9 +652,19 @@ function FormActaDigital({ ot, asignacion, onGuardada, onCancel }) {
                 )}
               </div>
             </div>
-            <FirmaCanvas label="Firma cliente" value={form.firma_cliente_b64}
-              onChange={v => setForm(f => ({ ...f, firma_cliente_b64: v, firma_cliente_en: v ? new Date().toISOString() : null }))} />
-            {form.firma_cliente_en && <div style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>Firmado el {horaFirma(form.firma_cliente_en)}</div>}
+            {form.firma_cliente_modo === 'remota' ? (
+              <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 8, padding: '10px 12px', fontSize: 12.5, color: '#1E3A8A', lineHeight: 1.55 }}>
+                Al emitir, el acta queda <b>Pendiente firma</b> y se genera un link único para el cliente
+                (válido 7 días, de un solo uso). Lo envías por correo o WhatsApp; el cliente revisa el acta y firma desde su celular.
+                <b>Completa aquí nombre, cargo y RUT del cliente:</b> él solo confirma su nombre y firma.
+              </div>
+            ) : (
+              <>
+                <FirmaCanvas label="Firma cliente" value={form.firma_cliente_b64}
+                  onChange={v => setForm(f => ({ ...f, firma_cliente_b64: v, firma_cliente_en: v ? new Date().toISOString() : null }))} />
+                {form.firma_cliente_en && <div style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>Firmado el {horaFirma(form.firma_cliente_en)}</div>}
+              </>
+            )}
           </div>
 
           {/* Inspector */}
@@ -839,10 +888,12 @@ async function blobABase64(blob) {
   return btoa(bin)
 }
 
-function ModalEnviarActa({ acta, ot, archivo, onClose }) {
+function ModalEnviarActa({ acta, ot, archivo, onClose, linkFirma = null }) {
   const { usuario } = useAuth()
   const cod = codigoActa(acta)
-  const url = archivo?.drive_url || ''
+  // Con linkFirma la ventana envía el link para que el cliente firme
+  const esFirma = !!linkFirma
+  const url = esFirma ? linkFirma : (archivo?.drive_url || '')
   const [dest, setDest] = useState(null)           // [{clave, rol, nombre, email, tel, sel}]
   const [enviando, setEnviando] = useState(false)
   const [resultado, setResultado] = useState(null) // {ok, texto}
@@ -863,11 +914,11 @@ function ModalEnviarActa({ acta, ot, archivo, onClose }) {
       ]
       if (ot.supervisor) {
         const s = buscar(ot.supervisor)
-        lista.push({ clave: 'sup', rol: 'Supervisor', nombre: ot.supervisor, email: s.email || '', tel: s.telefono_whatsapp || '', sel: true })
+        lista.push({ clave: 'sup', rol: 'Supervisor', nombre: ot.supervisor, email: s.email || '', tel: s.telefono_whatsapp || '', sel: !esFirma })
       }
       inspectores.forEach((n, i) => {
         const u = buscar(n)
-        lista.push({ clave: 'insp' + i, rol: 'Inspector', nombre: n, email: u.email || '', tel: u.telefono_whatsapp || '', sel: true })
+        lista.push({ clave: 'insp' + i, rol: 'Inspector', nombre: n, email: u.email || '', tel: u.telefono_whatsapp || '', sel: !esFirma })
       })
       const { data: h } = await supabase.from('actas_envios').select('medio,destinatario,rol_dest,contacto,enviado_por,created_at')
         .eq('acta_id', String(acta.id)).order('created_at', { ascending: false })
@@ -889,6 +940,12 @@ function ModalEnviarActa({ acta, ot, archivo, onClose }) {
     ? `${fechaCL(acta.fecha_inspeccion)} al ${fechaCL(acta.fecha_inspeccion_fin)}` : fechaCL(acta.fecha_inspeccion)
 
   function mensajeWA(d) {
+    if (esFirma) {
+      return `Hola ${d.nombre.split(' ')[0]}, junto con saludar le enviamos el Acta de Terreno N° ${cod} ` +
+        `de la OT ${ot.ot_numero} · ${ot.cliente || acta.solicitante || ''} (inspección del ${fechaTxt}) para su revisión y firma.\n\n` +
+        `Puede revisarla y firmarla desde su celular aquí:\n${url}\n\nEl link es personal y vence en 7 días.\n\n` +
+        `World Survey Services S.A. · División Inspección Industrial`
+    }
     return `Hola ${d.nombre.split(' ')[0]}, junto con saludar le enviamos el Acta de Terreno N° ${cod} ` +
       `(REG-DII-001) de la OT ${ot.ot_numero} · ${ot.cliente || acta.solicitante || ''}, inspección del ${fechaTxt}.\n\n` +
       (url ? `Puede verla y descargarla aquí:\n${url}\n\n` : '') +
@@ -909,8 +966,9 @@ function ModalEnviarActa({ acta, ot, archivo, onClose }) {
       const cc = cliente.length ? internos : []
 
       let adjuntos = []
-      // Acta escaneada: se envía el enlace a su archivo (no se rearma un PDF digital)
-      if (acta.modo !== 'manual') try {
+      // Acta escaneada: se envía el enlace a su archivo (no se rearma un PDF digital).
+      // Link de firma: sin adjunto (el PDF final sale cuando el cliente firme).
+      if (acta.modo !== 'manual' && !esFirma) try {
         const blob = await generarPdfActa(acta, ot)
         if (blob.size < 3.2 * 1024 * 1024) {
           adjuntos = [{ filename: nombreArchivoActa(acta, ot), content_base64: await blobABase64(blob), mime_type: 'application/pdf' }]
@@ -924,7 +982,9 @@ function ModalEnviarActa({ acta, ot, archivo, onClose }) {
     <div style="font-size:12px;opacity:.85">REG-DII-001 · World Survey Services S.A. · División Inspección Industrial</div>
   </div>
   <div style="border:1px solid #E2E8F0;border-top:none;padding:18px;border-radius:0 0 8px 8px">
-    <p style="margin:0 0 14px">Estimado(a), junto con saludar adjuntamos el acta de terreno de la inspección realizada.</p>
+    <p style="margin:0 0 14px">${esFirma
+      ? 'Estimado(a), junto con saludar le enviamos el acta de terreno de la inspección realizada para su <b>revisión y firma</b>. Puede firmarla desde su celular o computador, sin crear cuenta.'
+      : 'Estimado(a), junto con saludar adjuntamos el acta de terreno de la inspección realizada.'}</p>
     <table style="border-collapse:collapse;font-size:13px;width:100%">
       <tr><td style="padding:5px 8px;color:#64748B;width:160px">Orden de trabajo</td><td style="padding:5px 8px"><b>${esc(ot.ot_numero)}</b></td></tr>
       <tr><td style="padding:5px 8px;color:#64748B">Cliente</td><td style="padding:5px 8px">${esc(ot.cliente || acta.solicitante || '')}</td></tr>
@@ -932,13 +992,14 @@ function ModalEnviarActa({ acta, ot, archivo, onClose }) {
       <tr><td style="padding:5px 8px;color:#64748B">Inspector(es)</td><td style="padding:5px 8px">${esc(acta.inspectores_nombres || '')}</td></tr>
       ${Array.isArray(acta.ensayos) && acta.ensayos.length ? `<tr><td style="padding:5px 8px;color:#64748B">Ensayos</td><td style="padding:5px 8px">${esc(acta.ensayos.join(', '))}</td></tr>` : ''}
     </table>
-    ${url ? `<p style="margin:18px 0"><a href="${url}" style="background:#185FA5;color:#fff;text-decoration:none;padding:10px 18px;border-radius:6px;font-weight:bold;display:inline-block">Ver acta (PDF)</a></p>` : ''}
+    ${url ? `<p style="margin:18px 0"><a href="${url}" style="background:${esFirma ? '#16A34A' : '#185FA5'};color:#fff;text-decoration:none;padding:12px 20px;border-radius:6px;font-weight:bold;display:inline-block">${esFirma ? '✍ Revisar y firmar el acta' : 'Ver acta (PDF)'}</a></p>` : ''}
+    ${esFirma ? '<p style="font-size:12px;color:#64748B">El link es personal, de un solo uso y vence en 7 días.</p>' : ''}
     <p style="font-size:12px;color:#64748B;margin:14px 0 0">${adjuntos.length ? 'El acta va adjunta en PDF. ' : ''}Este correo fue enviado desde el Sistema de Calidad WSS${usuario?.email ? ` por ${esc(usuario.email)}` : ''}.</p>
   </div>
 </div>`
 
       const { data: r, error: e } = await supabase.functions.invoke('enviar-email', {
-        body: { to, cc, subject: `[WSS] Acta de terreno ${cod} · OT ${ot.ot_numero} · ${ot.cliente || ''}`, html, adjuntos },
+        body: { to, cc, subject: `[WSS] ${esFirma ? 'Firma requerida: ' : ''}Acta de terreno ${cod} · OT ${ot.ot_numero} · ${ot.cliente || ''}`, html, adjuntos },
       })
       if (e) throw e
       if (r?.ok === false) throw new Error(r.error || 'Envío rechazado')
@@ -964,12 +1025,19 @@ function ModalEnviarActa({ acta, ot, archivo, onClose }) {
       onClick={e => { if (e.target === e.currentTarget && !enviando) onClose() }}>
       <div style={{ background: '#fff', borderRadius: 12, padding: 20, width: '100%', maxWidth: 680, maxHeight: '92vh', overflowY: 'auto', boxShadow: '0 20px 50px rgba(0,0,0,.3)' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-          <h3 style={{ margin: 0, color: '#1A3A5C' }}>📤 Enviar acta {cod}</h3>
+          <h3 style={{ margin: 0, color: '#1A3A5C' }}>{esFirma ? `📨 Enviar link de firma · acta ${cod}` : `📤 Enviar acta ${cod}`}</h3>
           <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} disabled={enviando}>✕</button>
         </div>
         <p style={{ fontSize: 12.5, color: '#64748B', margin: '0 0 14px' }}>
           OT {ot.ot_numero} · {ot.cliente}. Revisa los datos de contacto: puedes corregirlos antes de enviar.
           {!url && <><br /><b style={{ color: '#92400E' }}>Esta acta aún no tiene PDF en Drive: el correo lo lleva adjunto, pero WhatsApp no tendrá enlace.</b></>}
+          {esFirma && (
+            <span style={{ display: 'block', marginTop: 8, background: '#F0FDF4', border: '1px solid #86EFAC', borderRadius: 8, padding: '8px 10px', color: '#166534' }}>
+              Link de firma: <a href={url} target="_blank" rel="noreferrer" style={{ wordBreak: 'break-all' }}>{url}</a>
+              <button type="button" className="btn btn-ghost btn-sm" style={{ marginLeft: 6 }}
+                onClick={() => navigator.clipboard?.writeText(url)}>📋 Copiar</button>
+            </span>
+          )}
         </p>
 
         {resultado && (
@@ -1077,8 +1145,12 @@ function ModalAnularActa({ acta, actas, onClose, onDone }) {
   )
 }
 
-function VisorActa({ acta, archivo, archivando, onArchivar, puedeAnular, onAnular, reemplazaA, onEnviar }) {
+function VisorActa({ acta, archivo, archivando, onArchivar, puedeAnular, onAnular, reemplazaA, onEnviar, onSolicitarFirma }) {
   const anulada = acta.estado === 'Anulada'
+  const pendienteFirma = acta.estado === 'Pendiente firma'
+  // Firmada a distancia después de generado el último PDF: hay que regenerarlo
+  const pdfSinFirmaCliente = acta.firma_remota && acta.firma_cliente_en
+    && (!archivo || new Date(archivo.created_at || 0) < new Date(acta.firma_cliente_en))
   return (
     <div className="card" style={{ borderLeft: `4px solid ${anulada ? '#B91C1C' : 'var(--verde)'}`, marginBottom: 14, opacity: anulada ? 0.92 : 1 }}>
       {anulada && (
@@ -1086,6 +1158,24 @@ function VisorActa({ acta, archivo, archivando, onArchivar, puedeAnular, onAnula
           <b>ACTA ANULADA</b> · {acta.motivo_anulacion}
           <br />Por {acta.anulada_por || '—'}{acta.anulada_en ? ` el ${new Date(acta.anulada_en).toLocaleString('es-CL')}` : ''}
           {acta.reemplazada_por && <> · Reemplazada por <b>{acta.reemplazada_por}</b></>}
+        </div>
+      )}
+      {pendienteFirma && (
+        <div style={{ background: '#FFFBEB', border: '1px solid #FCD34D', borderRadius: 8, padding: '9px 12px', fontSize: 12.5, color: '#92400E', marginBottom: 12, display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+          <span>
+            ✍ <b>Pendiente firma del cliente.</b>
+            {acta.firma_solicitada_en && ` Link enviado el ${new Date(acta.firma_solicitada_en).toLocaleString('es-CL')}`}
+            {acta.firma_token_expira && ` · vence el ${fechaCL(acta.firma_token_expira)}`}
+          </span>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={onSolicitarFirma}>📨 Reenviar link de firma</button>
+        </div>
+      )}
+      {pdfSinFirmaCliente && (
+        <div style={{ background: '#F0FDF4', border: '1px solid #86EFAC', borderRadius: 8, padding: '9px 12px', fontSize: 12.5, color: '#166534', marginBottom: 12, display: 'flex', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+          <span>✅ <b>{acta.nombre_cliente || 'El cliente'}</b> firmó el {new Date(acta.firma_cliente_en).toLocaleString('es-CL')}. Falta generar el PDF con su firma.</span>
+          <button type="button" className="btn btn-primary btn-sm" onClick={onArchivar} disabled={archivando}>
+            {archivando ? 'Generando…' : '📄 Generar PDF con la firma del cliente'}
+          </button>
         </div>
       )}
       {reemplazaA?.length > 0 && (
@@ -1127,7 +1217,12 @@ function VisorActa({ acta, archivo, archivando, onArchivar, puedeAnular, onAnula
               {archivando ? 'Generando…' : '📄 Generar PDF y guardar en Drive'}
             </button>
           ) : null}
-          {!anulada && (
+          {/* Acta digital sin firma del cliente: se le puede pedir a distancia */}
+          {!anulada && !pendienteFirma && acta.modo !== 'manual' && !acta.firma_cliente_b64 && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onSolicitarFirma}
+              title="Genera un link para que el cliente revise y firme el acta desde su celular">✍ Pedir firma al cliente</button>
+          )}
+          {!anulada && !pendienteFirma && (
             <button type="button" className="btn btn-primary btn-sm" onClick={onEnviar}>📤 Enviar</button>
           )}
           {puedeAnular && !anulada && (
@@ -1226,6 +1321,16 @@ export default function TabActa({ ot, asignaciones = [], onActaCreada }) {
   const [archivando, setArchivando] = useState(null)  // id del acta que se está archivando
   const [anulando, setAnulando] = useState(null)      // acta en el modal de anulación
   const [enviandoActa, setEnviandoActa] = useState(null) // acta en el modal de envío
+  const [linkFirmaModal, setLinkFirmaModal] = useState(null) // link de firma remota a enviar
+
+  // Pide (o renueva) el link de firma del cliente y abre la ventana de envío
+  async function solicitarFirma(acta) {
+    const { data: tk, error } = await supabase.rpc('fn_acta_solicitar_firma', { p_acta_id: String(acta.id) })
+    if (error) { alert(`No se pudo crear el link de firma: ${error.message}`); return }
+    setLinkFirmaModal(`${window.location.origin}/firma-acta/${tk}`)
+    setEnviandoActa({ ...acta, estado: 'Pendiente firma' })
+    cargarActas()
+  }
   const puedeAnular = ['SUPERVISOR', 'ADMIN', 'ADMINISTRADOR'].includes((usuario?.rol || '').toUpperCase())
 
   // Tras anular: se relee el acta y se sube su PDF con la marca ANULADA
@@ -1297,7 +1402,18 @@ export default function TabActa({ ot, asignaciones = [], onActaCreada }) {
         <div style={{ fontSize: 52, marginBottom: 16 }}>✅</div>
         <h2 style={{ color: '#1A3A5C', marginBottom: 8 }}>Acta N° {exito.numero} emitida</h2>
         <p style={{ color: '#64748B', marginBottom: 16 }}>Registrada correctamente para la OT {ot.ot_numero}</p>
-        {exito.url ? (
+        {exito.linkFirma ? (
+          <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 10, padding: '12px 16px', margin: '0 auto 22px', maxWidth: 560, fontSize: 13, color: '#1E3A8A' }}>
+            El acta quedó <b>Pendiente firma del cliente</b>. Envíale el link para que la revise y firme;
+            cuando firme, se genera el PDF con ambas firmas.
+            <div style={{ marginTop: 10 }}>
+              <button className="btn btn-primary" onClick={() => {
+                const a = actas.find(x => codigoActa(x) === exito.numero)
+                setExito(null); if (a) { setLinkFirmaModal(exito.linkFirma); setEnviandoActa(a) }
+              }}>📨 Enviar link de firma al cliente</button>
+            </div>
+          </div>
+        ) : exito.url ? (
           <div style={{ marginBottom: 22 }}>
             <div style={{ fontSize: 13, color: '#166534', marginBottom: 10 }}>
               {exito.enDrive ? '📁 Guardada en la carpeta Drive de la OT (08 · Acta)' : '💾 Guardada en el portal (la OT no tiene carpeta Drive vinculada para el Acta)'}
@@ -1392,12 +1508,14 @@ export default function TabActa({ ot, asignaciones = [], onActaCreada }) {
           {actas.map(a => (
             <VisorActa key={a.id} acta={a} archivo={archivoDe(a)}
               archivando={archivando === a.id} onArchivar={() => reArchivar(a)}
-              puedeAnular={puedeAnular} onAnular={() => setAnulando(a)} onEnviar={() => setEnviandoActa(a)}
+              puedeAnular={puedeAnular} onAnular={() => setAnulando(a)}
+              onEnviar={() => { setLinkFirmaModal(null); setEnviandoActa(a) }}
+              onSolicitarFirma={() => solicitarFirma(a)}
               reemplazaA={actas.filter(x => x.reemplazada_por === codigoActa(a)).map(codigoActa)} />
           ))}
           {enviandoActa && (
-            <ModalEnviarActa acta={enviandoActa} ot={ot} archivo={archivoDe(enviandoActa)}
-              onClose={() => setEnviandoActa(null)} />
+            <ModalEnviarActa acta={enviandoActa} ot={ot} archivo={archivoDe(enviandoActa)} linkFirma={linkFirmaModal}
+              onClose={() => { setEnviandoActa(null); setLinkFirmaModal(null) }} />
           )}
           {anulando && (
             <ModalAnularActa acta={anulando} actas={actas}
