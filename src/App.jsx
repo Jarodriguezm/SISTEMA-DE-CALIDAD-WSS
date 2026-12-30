@@ -13,7 +13,8 @@ import Actas from './pages/Actas'
 import ReservaInformes from './pages/ReservaInformes'
 import Calendario from './pages/Calendario'
 import Jornada from './pages/Jornada'
-import Radar from './pages/Radar'
+// Radar comercial en pausa: reactivar import y ruta cuando se suba src/pages/Radar.jsx
+// import Radar from './pages/Radar'
 import Clientes from './pages/Clientes'
 import Procedimientos from './pages/Procedimientos'
 import Acreditaciones from './pages/Acreditaciones'
@@ -97,7 +98,7 @@ function AppRoutes() {
       <Route path="/usuarios" element={<RutaPrivada><Usuarios /></RutaPrivada>} />
       <Route path="/calendario" element={<RutaPrivada><Calendario /></RutaPrivada>} />
       <Route path="/jornada" element={<RutaPrivada><Jornada /></RutaPrivada>} />
-      <Route path="/radar" element={<RutaPrivada><Radar /></RutaPrivada>} />
+      {/* <Route path="/radar" element={<RutaPrivada><Radar /></RutaPrivada>} /> */}
       <Route path="/clientes" element={<RutaPrivada><Clientes /></RutaPrivada>} />
       <Route path="/procedimientos" element={<RutaPrivada><Procedimientos /></RutaPrivada>} />
       <Route path="/acreditaciones" element={<RutaPrivada><Acreditaciones /></RutaPrivada>} />
