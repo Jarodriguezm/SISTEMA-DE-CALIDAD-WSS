@@ -81,6 +81,38 @@ export default function Usuarios() {
     }
   }
 
+  // ── Crear acceso a una ficha que ya existe ─────────────────────────────
+  const [claveAcceso, setClaveAcceso]     = useState('')
+  const [msgAcceso, setMsgAcceso]         = useState('')
+  const [creandoAcceso, setCreandoAcceso] = useState(false)
+  useEffect(() => { setClaveAcceso(''); setMsgAcceso('') }, [editando?.id])
+
+  async function crearAcceso() {
+    setMsgAcceso('')
+    if (!editando?.email) { setMsgAcceso('La ficha no tiene correo'); return }
+    if (claveAcceso.length < 8) { setMsgAcceso('La clave temporal debe tener al menos 8 caracteres'); return }
+    setCreandoAcceso(true)
+    try {
+      const { data: ses } = await supabase.auth.getSession()
+      const token = ses?.session?.access_token
+      if (!token) throw new Error('Tu sesión expiró. Vuelve a iniciar sesión.')
+      const resp = await fetch('/api/crear-usuario', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ email: editando.email, password: claveAcceso, nombre: editando.nombre || 'Usuario', rol: editando.rol }),
+      })
+      let data = {}
+      try { data = await resp.json() } catch { /* sin cuerpo */ }
+      if (!resp.ok) throw new Error(data.error || 'No se pudo crear el acceso')
+      setMsgAcceso(`✅ Acceso creado. ${editando.nombre} ya puede ingresar con ${editando.email} y la clave temporal.`)
+      setClaveAcceso('')
+    } catch (e) {
+      setMsgAcceso(`❌ ${e.message}`)
+    } finally {
+      setCreandoAcceso(false)
+    }
+  }
+
   async function handleCrearUsuario() {
     setErrorCrear('')
     if (!nuevoU.nombre.trim() || !nuevoU.email.trim() || !nuevoU.password || !nuevoU.rol) {
@@ -285,6 +317,26 @@ export default function Usuarios() {
                     <option value="III">Nivel III</option>
                   </select>
                 </div>
+              </div>
+
+              {/* Acceso al portal: para fichas sin cuenta (cargadas a mano o importadas) */}
+              <div style={{ marginTop: 14, background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8, padding: '10px 12px' }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: '#1E3A5F', marginBottom: 6 }}>🔑 Acceso al portal</div>
+                <div style={{ fontSize: 11.5, color: '#64748B', marginBottom: 8 }}>
+                  Si esta persona no puede ingresar porque nunca se le creó la cuenta, asígnale una clave temporal
+                  (mínimo 8 caracteres) y entrégasela en persona. La ficha no cambia.
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <input className="input" type="text" autoComplete="off" value={claveAcceso}
+                    onChange={e => setClaveAcceso(e.target.value)} placeholder="Clave temporal"
+                    style={{ flex: '1 1 180px' }} />
+                  <button type="button" className="btn btn-secondary" onClick={crearAcceso} disabled={creandoAcceso}>
+                    {creandoAcceso ? 'Creando…' : 'Crear acceso'}
+                  </button>
+                </div>
+                {msgAcceso && (
+                  <div style={{ fontSize: 12, marginTop: 6, color: msgAcceso.startsWith('✅') ? '#166534' : '#B91C1C' }}>{msgAcceso}</div>
+                )}
               </div>
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 16, borderTop: '1px solid var(--borde)', paddingTop: 16 }}>
