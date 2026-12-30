@@ -59,6 +59,36 @@ export default async function handler(req, res) {
     return res.status(403).json({ error: 'Solo administración puede crear usuarios' })
   }
 
+  // ── Restablecer clave (cuenta que ya existe) ───────────────
+  // Lo hace administración desde el portal, sin depender del correo.
+  if (req.body?.accion === 'restablecer_clave') {
+    const em = String(req.body.email || '').trim().toLowerCase()
+    const nueva = String(req.body.password || '')
+    if (!em) return res.status(400).json({ error: 'Falta el correo' })
+    if (nueva.length < 8) return res.status(400).json({ error: 'La clave temporal debe tener al menos 8 caracteres' })
+    // Busca la cuenta: primero por el id de la ficha; si no calza, por correo
+    const { data: ficha } = await supabaseAdmin.from('usuarios').select('id').eq('email', em).maybeSingle()
+    let cuentaId = null
+    if (ficha?.id) {
+      const { data: porId } = await supabaseAdmin.auth.admin.getUserById(ficha.id)
+      if (porId?.user && String(porId.user.email || '').toLowerCase() === em) cuentaId = porId.user.id
+    }
+    if (!cuentaId) {
+      for (let page = 1; page <= 10 && !cuentaId; page++) {
+        const { data: lista } = await supabaseAdmin.auth.admin.listUsers({ page, perPage: 200 })
+        const u = (lista?.users || []).find(x => String(x.email || '').toLowerCase() === em)
+        if (u) cuentaId = u.id
+        if (!lista?.users?.length || lista.users.length < 200) break
+      }
+    }
+    if (!cuentaId) return res.status(404).json({ error: 'Esta persona no tiene cuenta de acceso. Usa "Crear acceso".' })
+    // De paso, asegura el enlace que usan las reglas de acceso
+    await supabaseAdmin.from('usuarios').update({ auth_user_id: cuentaId }).eq('email', em)
+    const { error: eUpd } = await supabaseAdmin.auth.admin.updateUserById(cuentaId, { password: nueva, ban_duration: 'none' })
+    if (eUpd) return res.status(400).json({ error: eUpd.message })
+    return res.status(200).json({ ok: true, restablecida: true })
+  }
+
   // ── 4: validar los datos ───────────────────────────────────
   const { email, password, nombre, apellido, rol, sede, telefono_whatsapp } = req.body || {}
 
@@ -95,6 +125,9 @@ export default async function handler(req, res) {
           ? 'Esta persona ya tiene acceso al portal. Si olvidó su clave, usa "Restablecer clave".'
           : authError.message)
       }
+      // Las reglas de acceso (es_personal_wss) reconocen al personal por
+      // usuarios.auth_user_id: sin esto la persona entra pero no ve nada.
+      await supabaseAdmin.from('usuarios').update({ auth_user_id: authData.user.id }).eq('id', fichaExistente.id)
       return res.status(200).json({ ok: true, userId: authData.user.id, acceso_creado: true })
     }
 
@@ -112,6 +145,7 @@ export default async function handler(req, res) {
       .from('usuarios')
       .insert({
         id: userId,
+        auth_user_id: userId,   // lo usa es_personal_wss() para dar acceso
         email: String(email).trim().toLowerCase(),
         nombre: String(nombre).trim(),
         apellido: String(apellido || '').trim(),
