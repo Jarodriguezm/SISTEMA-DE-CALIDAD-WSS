@@ -87,10 +87,12 @@ export default function Usuarios() {
   const [creandoAcceso, setCreandoAcceso] = useState(false)
   useEffect(() => { setClaveAcceso(''); setMsgAcceso('') }, [editando?.id])
 
-  async function crearAcceso() {
+  // accion: 'crear' (ficha sin cuenta) | 'restablecer' (cuenta que ya existe)
+  async function crearAcceso(accion = 'crear') {
     setMsgAcceso('')
     if (!editando?.email) { setMsgAcceso('La ficha no tiene correo'); return }
     if (claveAcceso.length < 8) { setMsgAcceso('La clave temporal debe tener al menos 8 caracteres'); return }
+    if (accion === 'restablecer' && !window.confirm(`¿Restablecer la clave de ${editando.nombre} ${editando.apellido || ''}? Su clave actual dejará de funcionar.`)) return
     setCreandoAcceso(true)
     try {
       const { data: ses } = await supabase.auth.getSession()
@@ -99,12 +101,16 @@ export default function Usuarios() {
       const resp = await fetch('/api/crear-usuario', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ email: editando.email, password: claveAcceso, nombre: editando.nombre || 'Usuario', rol: editando.rol }),
+        body: JSON.stringify(accion === 'restablecer'
+          ? { accion: 'restablecer_clave', email: editando.email, password: claveAcceso }
+          : { email: editando.email, password: claveAcceso, nombre: editando.nombre || 'Usuario', rol: editando.rol }),
       })
       let data = {}
       try { data = await resp.json() } catch { /* sin cuerpo */ }
-      if (!resp.ok) throw new Error(data.error || 'No se pudo crear el acceso')
-      setMsgAcceso(`✅ Acceso creado. ${editando.nombre} ya puede ingresar con ${editando.email} y la clave temporal.`)
+      if (!resp.ok) throw new Error(data.error || 'No se pudo completar la acción')
+      setMsgAcceso(accion === 'restablecer'
+        ? `✅ Clave restablecida. ${editando.nombre} debe ingresar con la clave temporal y cambiarla desde su menú de usuario.`
+        : `✅ Acceso creado. ${editando.nombre} ya puede ingresar con ${editando.email} y la clave temporal.`)
       setClaveAcceso('')
     } catch (e) {
       setMsgAcceso(`❌ ${e.message}`)
@@ -323,15 +329,19 @@ export default function Usuarios() {
               <div style={{ marginTop: 14, background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8, padding: '10px 12px' }}>
                 <div style={{ fontSize: 12, fontWeight: 700, color: '#1E3A5F', marginBottom: 6 }}>🔑 Acceso al portal</div>
                 <div style={{ fontSize: 11.5, color: '#64748B', marginBottom: 8 }}>
-                  Si esta persona no puede ingresar porque nunca se le creó la cuenta, asígnale una clave temporal
-                  (mínimo 8 caracteres) y entrégasela en persona. La ficha no cambia.
+                  Escribe una clave temporal (mínimo 8 caracteres) y entrégasela en persona o por teléfono, no por chat.
+                  <b> Crear acceso:</b> si nunca se le creó la cuenta. <b>Restablecer clave:</b> si olvidó su clave o no puede entrar.
+                  Luego la persona la cambia desde su menú de usuario. La ficha no cambia.
                 </div>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <input className="input" type="text" autoComplete="off" value={claveAcceso}
                     onChange={e => setClaveAcceso(e.target.value)} placeholder="Clave temporal"
                     style={{ flex: '1 1 180px' }} />
-                  <button type="button" className="btn btn-secondary" onClick={crearAcceso} disabled={creandoAcceso}>
-                    {creandoAcceso ? 'Creando…' : 'Crear acceso'}
+                  <button type="button" className="btn btn-secondary" onClick={() => crearAcceso('crear')} disabled={creandoAcceso}>
+                    {creandoAcceso ? 'Procesando…' : 'Crear acceso'}
+                  </button>
+                  <button type="button" className="btn btn-secondary" onClick={() => crearAcceso('restablecer')} disabled={creandoAcceso}>
+                    🔄 Restablecer clave
                   </button>
                 </div>
                 {msgAcceso && (
